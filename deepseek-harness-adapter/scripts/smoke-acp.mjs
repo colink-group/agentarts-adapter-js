@@ -201,6 +201,21 @@ try {
     }
     console.log('OK: real DSH ACP handshake, token plugin, system prompt injection and session reuse' +
         (mcpServer ? '; hanging MCP did not block the model turn' : ''))
+
+    const beforeOffice = modelRequests.length
+    nextInteraction = { name: 'skill', input: { name: 'office-docx' } }
+    const office = await runtime.runTurn({ sessionId: 'office', prompt: 'Load the Word document skill' })
+    for await (const _event of office.events) { /* drain the skill call and follow-up */ }
+    assert.equal((await office.result).output, 'local answer')
+    const [initial, activated] = modelRequests.slice(beforeOffice).map(request => request.tools.map(tool => tool.name))
+    assert.ok(initial.includes('present'))
+    assert.ok(!initial.includes('schedule_create'))
+    for (const name of ['office_render', 'office_convert', 'office_recalculate']) {
+        assert.ok(!initial.includes(name), name + ' should wait for the Office skill')
+        assert.ok(activated.includes(name), name + ' should activate after the skill call')
+    }
+    console.log('OK: real ACP Office skill activation and file delivery tool registration')
+
     askPermission = true
     const turn = await runtime.runTurn({ sessionId: 'real', prompt: 'request a permission decision' },
         undefined, { interactivePermissions: true })

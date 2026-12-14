@@ -1,0 +1,13 @@
+# Optional for single-user ACP with an isolated DSH_HOME. Keep this file
+# next to live-schedule.mjs. Only this_session on an open session can run.
+- insert:
+    - id: acp-live-schedule
+      name: './live-schedule.mjs'
+      inject: [acpAppStartup]
+
+    - id: schedule
+      name: '@deepseek-ai/dsh-schedule'
+      inject: [acpLiveSessionActivation]
+
+    - id: tool-schedule
+      name: '@deepseek-ai/dsh-tool-schedule'

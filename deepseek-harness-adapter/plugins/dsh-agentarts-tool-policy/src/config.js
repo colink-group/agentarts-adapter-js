@@ -2,16 +2,13 @@
  * Resolve the deployment allow list and translate AgentArts capability names
  * into DSH tool names.
  *
- * `allowed_tools` is a **whitelist of AgentArts capability names** (`read_file`,
- * `write_file`, `edit_file`, `glob`, `list_files`, `grep`, `bash`). Once it is
+ * `allowed_tools` accepts only explicitly mapped capability names. Once it is
  * configured (and does not contain the `*` wildcard), every global tool the list
  * does not name — after translation — is denied.
  *
- * Only capability names are recognised: a DSH tool name written verbatim
- * (`read`, `read_image`, …) is not a whitelist entry and is reported as unknown.
- * A configured list that translates to nothing therefore denies every global
- * tool; it never degrades to "no restriction". Only an absent list (or `*`)
- * permits everything.
+ * Names without an explicit mapping (such as `read` and `read_image`) are
+ * reported as unknown. A list of only unknown names denies every global tool.
+ * An absent or empty list or the wildcard permits everything.
  *
  * @module dsh-agentarts-tool-policy/config
  */
@@ -37,6 +34,17 @@ const AGENTARTS_TO_DSH = {
   glob: ['glob'],
   list_files: ['glob'],
   grep: ['grep'],
+  skill: ['skill'],
+  office_render: ['office_render'],
+  office_convert: ['office_convert'],
+  office_recalculate: ['office_recalculate'],
+  load_workspace_dependencies: ['load_workspace_dependencies'],
+  present: ['present'],
+  ask_user_question: ['ask_user_question'],
+  schedule_create: ['schedule_create'],
+  schedule_edit: ['schedule_edit'],
+  schedule_list: ['schedule_list'],
+  schedule_view: ['schedule_view'],
 }
 
 /**

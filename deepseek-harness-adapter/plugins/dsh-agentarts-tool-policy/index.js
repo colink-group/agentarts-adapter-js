@@ -2,8 +2,7 @@
  * dsh-agentarts-tool-policy — enforce the AgentArts `allowed_tools` whitelist.
  *
  * The platform requests a tool whitelist through `agent_metadata.allowed_tools`
- * using its own capability names (`read_file`, `write_file`, `edit_file`,
- * `list_files`, `glob`, `grep`, `bash`), plus the `*` wildcard. The Adapter
+ * using explicitly mapped capability names or the `*` wildcard. The Adapter
  * forwards the raw list into the DSH child environment as
  * `AGENTARTS_ALLOWED_TOOLS`; this bundle translates those names into DSH tool
  * names and applies a scoped `ctx.tools.restrict({ allow })` at `agent/created`.

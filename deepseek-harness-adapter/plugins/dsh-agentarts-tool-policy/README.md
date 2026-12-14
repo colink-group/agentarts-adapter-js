@@ -23,6 +23,13 @@ scoped `ctx.tools.restrict({ allow })` to every agent at `agent/created`.
 | `glob` | `glob` |
 | `list_files` | `glob` (DSH lists files via `glob`) |
 | `grep` | `grep` |
+| `skill`, `load_workspace_dependencies`, `present`, `ask_user_question` | Each grants only the matching tool |
+| `office_render`, `office_convert`, `office_recalculate` | Each grants only the matching tool |
+| `schedule_create`, `schedule_edit`, `schedule_list`, `schedule_view` | Each grants only the matching tool |
+
+For Office with a restrictive list, include `skill` and the required Office
+tools. Grant `present` separately for local file delivery. The `skill` tool can
+load any available skill. The mapping does not enable the scheduler by itself.
 
 Names are matched against the live registry, so the platform-conditional
 `bash`/`pwsh` pair resolves to whichever one is registered.
@@ -45,9 +52,8 @@ Rules:
   name (after translation) is denied. A non-empty list that translates to nothing
   (only unknown names) denies every global tool; it never degrades to "no
   restriction".
-- Only AgentArts capability names are recognised. A DSH tool name written
-  verbatim (`read`, `read_image`, …) is not a whitelist entry: it grants
-  nothing and is reported on stderr.
+- Only the names in the table are recognised. Unmapped names such as
+  `read` and `read_image` grant nothing and are reported on stderr.
 
 Scoped registrations — per-session MCP tools and plugin-registered tools such as
 the AgentArts memory tools — are outside `tools.restrict()`'s reach by design and

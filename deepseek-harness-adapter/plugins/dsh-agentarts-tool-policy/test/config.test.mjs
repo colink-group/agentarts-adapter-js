@@ -36,7 +36,18 @@ test('maps platform capability names to DSH tool names', () => {
   assert.deepEqual(r.unknown, [])
 })
 
-test('DSH tool names written verbatim are unknown and grant nothing', () => {
+test('each Office, question and schedule capability grants only the requested tool', () => {
+  for (const name of [
+    'skill', 'load_workspace_dependencies', 'present', 'ask_user_question',
+    'office_render', 'office_convert', 'office_recalculate',
+    'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
+  ]) {
+    const r = withEnv(JSON.stringify([name]), () => resolveAllowList({}))
+    assert.deepEqual(r, { specified: true, wildcard: false, tools: [name], unknown: [] })
+  }
+})
+
+test('unmapped DSH names are unknown and grant nothing', () => {
   const r = withEnv(JSON.stringify(['read', 'read_image']), () => resolveAllowList({}))
   assert.equal(r.specified, true)
   assert.equal(r.wildcard, false)

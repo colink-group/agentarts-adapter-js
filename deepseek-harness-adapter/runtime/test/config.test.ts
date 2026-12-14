@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
     loadConfig,
+    LIVE_SCHEDULE_PATCH,
     MCP_STARTUP_PATCH,
+    OFFICE_PATCH,
     SESSIONS_PATCH,
     SKILLS_PATCH,
     SYSTEM_PROMPT_PATCH,
@@ -34,12 +37,13 @@ const SESSIONS_FILE = new URL('../plugins/sessions-dir.patch.yml', import.meta.u
 const SKILLS_FILE = new URL('../plugins/skills-dir.patch.yml', import.meta.url)
 
 describe('patch mount', () => {
-    it('mounts token, system-prompt, skills, sessions and MCP startup patches by default', () => {
+    it('mounts Office alongside the default ACP patches without activating schedules', () => {
         const config = loadConfig({ DSH_ACP_TOKEN_STREAM: '1' })
         expect(patchArgs(config.acpArgs)).toEqual([
             TOKEN_PATCH,
             SYSTEM_PROMPT_PATCH,
             SKILLS_PATCH,
+            OFFICE_PATCH,
             SESSIONS_PATCH,
             MCP_STARTUP_PATCH,
         ])
@@ -50,13 +54,30 @@ describe('patch mount', () => {
         expect(patchArgs(config.acpArgs)).toEqual([
             SYSTEM_PROMPT_PATCH,
             SKILLS_PATCH,
+            OFFICE_PATCH,
             SESSIONS_PATCH,
             MCP_STARTUP_PATCH,
         ])
     })
 
+    it('keeps transport and question handling in the existing ACP plugins', () => {
+        const office = readFileSync(OFFICE_PATCH, 'utf8')
+        expect(office).not.toContain('id: tool-ask-user')
+        expect(office).not.toContain('sdk-jsonrpc-server')
+    })
+
+    it('mounts live schedules only when requested and keeps the ACP transport', () => {
+        const config = loadConfig({ DSH_ACP_LIVE_SCHEDULE: '1' })
+        expect(config.acpArgs.slice(0, 2)).toEqual(['--profile', 'acp'])
+        expect(patchArgs(config.acpArgs)).toContain(LIVE_SCHEDULE_PATCH)
+        expect(readFileSync(LIVE_SCHEDULE_PATCH, 'utf8')).toContain('inject: [acpLiveSessionActivation]')
+    })
+
     it('does not inject patches into explicit DSH_ACP_ARGS', () => {
-        const config = loadConfig({ DSH_ACP_ARGS: '--profile custom --patch /tmp/custom.patch.yml' })
+        const config = loadConfig({
+            DSH_ACP_ARGS: '--profile custom --patch /tmp/custom.patch.yml',
+            DSH_ACP_LIVE_SCHEDULE: '1',
+        })
         expect(config.acpArgs).toEqual(['--profile', 'custom', '--patch', '/tmp/custom.patch.yml'])
     })
 
@@ -122,6 +143,32 @@ describe('skills mount', () => {
 })
 
 describe('child environment', () => {
+    it('resolves relative primary runtime paths from the Adapter directory', () => {
+        const config = loadConfig({
+            DSH_PRIMARY_RUNTIME: './primary-runtime',
+            DSH_AGENT_CWD: resolve('workspace'),
+        })
+        expect(config.acpEnv.DSH_PRIMARY_RUNTIME).toBe(resolve('primary-runtime'))
+    })
+
+    it('preserves an absolute primary runtime path, an explicit opt-out and an unset value', () => {
+        const absolute = resolve('primary-runtime')
+        expect(loadConfig({ DSH_PRIMARY_RUNTIME: absolute }).acpEnv.DSH_PRIMARY_RUNTIME).toBe(absolute)
+        expect(loadConfig({ DSH_PRIMARY_RUNTIME: '' }).acpEnv.DSH_PRIMARY_RUNTIME).toBe('')
+        expect(loadConfig({}).acpEnv).not.toHaveProperty('DSH_PRIMARY_RUNTIME')
+    })
+
+    it.each([
+        ['./override', resolve('override')],
+        ['', ''],
+    ])('applies the child primary runtime override "%s" before resolving paths', (value, expected) => {
+        const config = loadConfig({
+            DSH_PRIMARY_RUNTIME: './primary-runtime',
+            DSH_ACP_CHILD_ENV: JSON.stringify({ DSH_PRIMARY_RUNTIME: value }),
+        })
+        expect(config.acpEnv.DSH_PRIMARY_RUNTIME).toBe(expected)
+    })
+
     it('forwards the mount directory the patches evaluate inside the child', () => {
         const config = loadConfig({
             AGENTRUN_DIR: '/mnt/data',

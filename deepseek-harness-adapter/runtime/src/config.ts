@@ -15,6 +15,8 @@ export const PLUGIN_DIR = path.resolve(here, '../plugins')
 export const TOKEN_PATCH = path.join(PLUGIN_DIR, 'assistant-token-stream.patch.yml')
 export const SYSTEM_PROMPT_PATCH = path.join(PLUGIN_DIR, 'system-prompt.patch.yml')
 export const SKILLS_PATCH = path.join(PLUGIN_DIR, 'skills-dir.patch.yml')
+export const OFFICE_PATCH = path.join(PLUGIN_DIR, 'office.patch.yml')
+export const LIVE_SCHEDULE_PATCH = path.join(PLUGIN_DIR, 'live-schedule.patch.yml')
 export const SESSIONS_PATCH = path.join(PLUGIN_DIR, 'sessions-dir.patch.yml')
 export const MCP_STARTUP_PATCH = path.join(PLUGIN_DIR, 'mcp-startup.patch.yml')
 export const SSE_BRIDGE = path.join(PLUGIN_DIR, 'mcp-sse-bridge.mjs')
@@ -97,6 +99,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
     if (!acpEnv.DEEPSEEK_API_KEY && model?.api_key) acpEnv.DEEPSEEK_API_KEY = model.api_key
     if (!acpEnv.DEEPSEEK_BASE_URL && model?.base_url) acpEnv.DEEPSEEK_BASE_URL = model.base_url
     Object.assign(acpEnv, parseAcpChildEnv(env.DSH_ACP_CHILD_ENV))
+    // ACP starts in a temporary directory. Resolve the effective path here and keep '' disabled.
+    if (acpEnv.DSH_PRIMARY_RUNTIME) {
+        acpEnv.DSH_PRIMARY_RUNTIME = path.resolve(acpEnv.DSH_PRIMARY_RUNTIME)
+    }
     if (!acpEnv.DEEPSEEK_API_KEY && model?.credential_provider_name)
         throw new Error('model_config.credential_provider_name requires a resolved model credential')
 
@@ -117,6 +123,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
                   SYSTEM_PROMPT_PATCH,
                   '--patch',
                   SKILLS_PATCH,
+                  '--patch',
+                  OFFICE_PATCH,
+                  ...(bool(env.DSH_ACP_LIVE_SCHEDULE, false) ? ['--patch', LIVE_SCHEDULE_PATCH] : []),
                   ...(performance.includes('persistence') ? [] : ['--patch', SESSIONS_PATCH]),
                   '--patch',
                   MCP_STARTUP_PATCH,

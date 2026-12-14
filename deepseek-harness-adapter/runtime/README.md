@@ -89,6 +89,26 @@ environment allow-list, so setting it here takes effect:
   (falls back to `/home/agentarts/sessions`). Any other deployment-specific
   fields of that row (`compression`, `listConcurrency`) belong in the same file.
 
+### Office and scheduling in ACP
+
+The default ACP arguments load `office.patch.yml`. When supplying `DSH_ACP_ARGS`,
+include the patch explicitly. Use one copy only. The child needs a DSH installation
+with the Office plugins, packaged skills and a compatible LibreOffice Kit engine.
+The skill catalog includes Office skills. A successful Office skill load exposes
+`office_render`, `office_convert` and `office_recalculate` on the next model step.
+Rendering requires image input. Set `DSH_PRIMARY_RUNTIME` to a provisioned runtime
+directory for `load_workspace_dependencies`, or leave it empty to use local Python.
+Relative paths use the Adapter's startup directory, including paths set in `DSH_ACP_CHILD_ENV`.
+`present` records existing file paths. Hosts must handle client access separately.
+Managed Chat already supplies questions through the turn-control patch.
+
+For one trusted user with isolated storage, `DSH_ACP_LIVE_SCHEDULE=1` adds
+`live-schedule.patch.yml` to the default arguments. Only `this_session` in an open
+ACP session is supported. Tasks share the host storage domain. There is no
+session restoration, new-session provider or push delivery to AgentArts clients.
+Leave this off for shared hosts. Custom arguments must specify this patch too
+if desired. Keep `live-schedule.mjs` alongside its patch.
+
 ### ACP MCP startup
 
 `mcp-startup.patch.yml` is mounted by default unless `DSH_ACP_ARGS` replaces the
