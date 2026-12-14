@@ -1,0 +1,6 @@
+- id: session-persistence-jsonl
+  disabled: true
+- insert:
+    - id: dsh-agentarts-session-persistence
+      name: '@agentarts/dsh-agentarts-session-persistence'
+      config: {}

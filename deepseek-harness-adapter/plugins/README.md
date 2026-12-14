@@ -17,6 +17,7 @@
 | [dsh-agentarts-assistant-stream/](dsh-agentarts-assistant-stream/README.md) | `@agentarts/dsh-agentarts-assistant-stream` | ACP 与 Headless 的实时助手预览 |
 | [dsh-agentarts-task-optimizer/](dsh-agentarts-task-optimizer/README.md) | `@agentarts/dsh-agentarts-task-optimizer` | 按模型能力筛选工具，可选批处理提示 |
 | [dsh-agentarts-session-checkpoint-policy/](dsh-agentarts-session-checkpoint-policy/README.md) | `@agentarts/dsh-agentarts-session-checkpoint-policy` | 按会话事件和工具类型安排检查点 |
+| [dsh-agentarts-session-persistence/](dsh-agentarts-session-persistence/README.md) | `@agentarts/dsh-agentarts-session-persistence` | 将 DSH 会话写入 AgentArts 记忆库并从中恢复 |
 | [dsh-agentarts-session-persistence-jsonl/](dsh-agentarts-session-persistence-jsonl/README.md) | `@agentarts/dsh-agentarts-session-persistence-jsonl` | 优化 JSONL/Zstd 会话写入 |
 | [dsh-agentarts-a2a/](dsh-agentarts-a2a/README.md) | `@agentarts/dsh-agentarts-a2a` | AgentArts 主端口的 A2A Agent Card、JSON-RPC 和 REST |
 | [dsh-agentarts-agui/](dsh-agentarts-agui/README.md) | `@agentarts/dsh-agentarts-agui` | AgentArts 主端口的 `/ag-ui` SSE |

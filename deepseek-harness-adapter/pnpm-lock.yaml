@@ -184,6 +184,34 @@ importers:
         specifier: ^4.1.11
         version: 4.1.12(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@7.3.8(@types/node@24.19.2)(yaml@2.9.1))
 
+  plugins/dsh-agentarts-session-persistence:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: ^4.1.0 || ^4.2.0-alpha.3
+        version: 4.1.0
+      '@deepseek-ai/dsh-llm':
+        specifier: '>=0.2.2-rc.3 || >=0.2.3-0'
+        version: 0.2.2-rc.3(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0))
+      '@deepseek-ai/dsh-session':
+        specifier: '>=0.2.2-rc.3 || >=0.2.3-0'
+        version: 0.2.2-rc.3(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0))
+      '@deepseek-ai/dsh-session-persistence':
+        specifier: '>=0.2.2-rc.3 || >=0.2.3-0'
+        version: 0.2.2-rc.3(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-brand@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-session@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0)))(@deepseek-ai/dsh-timeout@0.2.2-rc.3(@deepseek-ai/cordis@4.1.0))
+      '@deepseek-ai/schemastery':
+        specifier: ^3.19.0
+        version: 3.19.0
+      '@huaweicloud/agentarts-sdk':
+        specifier: 0.0.8
+        version: 0.0.8(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)
+      undici:
+        specifier: 7.30.3
+        version: 7.30.3
+    devDependencies:
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+
   plugins/dsh-agentarts-session-persistence-jsonl:
     devDependencies:
       '@deepseek-ai/cordis':
@@ -833,6 +861,19 @@ packages:
 
   '@huaweicloud/agentarts-sdk@0.0.11':
     resolution: {integrity: sha512-7IOrZxmnsFr1EpjZKhcc/4K29UaW+Dib8CpM06Z76xYYgwCh/LevHkjqi7MCAeMuFbxlgF/VXNS+k8tE159vyQ==}
+    engines: {node: '>=20.0.0'}
+    hasBin: true
+    peerDependencies:
+      '@langchain/core': '>=1.0.0'
+      '@langchain/langgraph': '>=1.0.0'
+    peerDependenciesMeta:
+      '@langchain/core':
+        optional: true
+      '@langchain/langgraph':
+        optional: true
+
+  '@huaweicloud/agentarts-sdk@0.0.8':
+    resolution: {integrity: sha512-t2T+oW07I5W3+YWwOovb6C2MUsGBuu4FlUNILp50U/4MPA40w0DIPQY7lLQFciRWG0hTPsMy4DJwOkPTD3WUpQ==}
     engines: {node: '>=20.0.0'}
     hasBin: true
     peerDependencies:
@@ -1906,6 +1947,10 @@ packages:
     resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
     engines: {node: '>=20.18.1'}
 
+  undici@7.30.3:
+    resolution: {integrity: sha512-Zlb+QdzEW3+j3Yt5GyAycC7nFHhrGQaZhK0C65WWslTvEh11sN3G5EkBkboFt+dcNZEGSFuK3XoDSq6YqmXo5Q==}
+    engines: {node: '>=20.18.1'}
+
   universalify@0.1.2:
     resolution: {integrity: sha512-rBJeI5CXAlmy1pV+617WB9J63U6XcazHHF2f2dbJix4XzpUF0RS3Zbj0FGIOCAva5P/d/GBOYaACQ1w+0azUkg==}
     engines: {node: '>= 4.0.0'}
@@ -2547,6 +2592,27 @@ snapshots:
       '@types/ws': 8.18.2
       commander: 15.1.0
       undici: 7.30.2
+      uuid: 14.0.3
+      ws: 8.23.0
+      yaml: 2.9.1
+    optionalDependencies:
+      '@modelcontextprotocol/sdk': 1.32.2(supports-color@7.2.0)(zod@4.6.7)
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - bufferutil
+      - debug
+      - supports-color
+      - utf-8-validate
+      - zod
+
+  '@huaweicloud/agentarts-sdk@0.0.8(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)(zod@4.6.7)':
+    dependencies:
+      '@huaweicloud/huaweicloud-sdk-agentidentity': 0.0.8(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@huaweicloud/huaweicloud-sdk-core': 3.1.222(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@huaweicloud/huaweicloud-sdk-iam': 3.1.222(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      '@huaweicloud/huaweicloud-sdk-swr': 3.1.222(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      commander: 15.1.0
+      undici: 7.30.3
       uuid: 14.0.3
       ws: 8.23.0
       yaml: 2.9.1
@@ -3675,6 +3741,8 @@ snapshots:
   undici-types@7.24.6: {}
 
   undici@7.30.2: {}
+
+  undici@7.30.3: {}
 
   universalify@0.1.2: {}
 
