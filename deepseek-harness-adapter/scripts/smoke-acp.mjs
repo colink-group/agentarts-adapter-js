@@ -249,28 +249,26 @@ try {
     }
     const executionSignal = new AbortController().signal
     managedRunner = new DshRunner(managedConfig)
-    const first = await managedRunner.runManagedTurn(request, executionSignal)
+    const first = await managedRunner.runManagedTurn({ ...request, cwd: otherProject }, executionSignal)
     for await (const _event of first.events) { /* drain the turn */ }
     const firstResult = await first.result
     assert.ok(firstResult.ok)
-    const binding = { acpSessionId: firstResult.acpSessionId, cwd: await realpath(workspace) }
-    assert.deepEqual(await managedRunner.getManagedSession(request.principal, request.sessionId), binding)
+    assert.equal(firstResult.acpSessionId, request.sessionId)
+    assert.equal(firstResult.cwd, await realpath(otherProject))
     await managedRunner.dispose()
 
     managedRunner = new DshRunner(managedConfig)
-    assert.deepEqual(await managedRunner.getManagedSession(request.principal, request.sessionId), binding)
-    assert.equal(await managedRunner.getManagedSession({ ...request.principal, subject: 'other-client' }, request.sessionId), undefined)
-    await assert.rejects(managedRunner.runManagedTurn({ ...request, cwd: otherProject }, executionSignal), { code: 'session_cwd_mismatch' })
+    await assert.rejects(managedRunner.runManagedTurn({ ...request, cwd: workspace }, executionSignal), { code: 'session_cwd_mismatch' })
     await assert.rejects(managedRunner.runManagedTurn({ ...request, cwd: root }, executionSignal), { statusCode: 400 })
     const continued = await managedRunner.runManagedTurn({
-        ...request, requestId: 'managed-second', query: 'continue Managed Chat', cwd: workspace,
+        ...request, requestId: 'managed-second', query: 'continue Managed Chat',
     }, executionSignal)
     const events = []
     for await (const event of continued.events) events.push(event)
     assert.ok(events.some(event => event.type === 'session' && event.reused))
     assert.ok(events.some(event => event.type === 'run_started' && event.requestId === 'managed-second'))
     assert.deepEqual(await continued.result, { ...firstResult, thought: '' })
-    console.log('OK: real DSH resumes the original session through an equivalent workspace path after restart')
+    console.log('OK: real DSH restores the project from the DSH header after restart')
     await managedRunner.dispose()
     const token = 'smoke-approval-token-with-32-bytes-minimum'
     process.env.AGENTARTS_PROTOCOL_TOKEN = token
@@ -540,9 +538,6 @@ try {
     assert.equal(stopped.success, true)
     assert.equal((await supplement.next()).done, true)
     assert.equal(modelRequests.length, beforeSupplement + 2)
-    const protocolPrincipal = { tenantId: 'deployment', subject: 'protocol-client' }
-    const bindingBefore = await managedRunner.getManagedSession(protocolPrincipal, 'supplement')
-    assert.ok(bindingBefore)
 
     // Recreate both processes to verify the saved Todo survives a restart before the follow-up.
     await hosted.stop()
@@ -552,7 +547,6 @@ try {
     url = 'http://127.0.0.1:' + hosted.main.address().port + '/v1/chat'
     const followup = await invoke({ query: 'Follow-up details for the original Todo' }, 'supplement')
     assert.match(followup, /event: chat.final/)
-    assert.deepEqual(await managedRunner.getManagedSession(protocolPrincipal, 'supplement'), bindingBefore)
     const context = JSON.stringify(modelRequests.at(-1).messages)
     assert.match(context, /Create a Todo before working/)
     assert.match(context, /Follow-up details for the original Todo/)
@@ -560,7 +554,7 @@ try {
     hosted = undefined
     const entries = await readdir(path.join(root, 'sessions'), { recursive: true, withFileTypes: true })
     const log = entries.find(entry => entry.isFile() && /^session(?:\.v\d+)?\.jsonl$/.test(entry.name) &&
-        path.basename(entry.parentPath) === bindingBefore.acpSessionId)
+        path.basename(entry.parentPath) === 'supplement')
     assert.ok(log, 'DSH persisted the resumed ACP session')
     const lines = (await readFile(path.join(log.parentPath, log.name), 'utf8')).trim().split('\n').map(JSON.parse)
     const todoWrites = lines.filter(entry => entry.type === 'todo/write')

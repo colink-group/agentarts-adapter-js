@@ -4,6 +4,7 @@ export interface ProtocolEvent {
 }
 
 export type ExecuteProtocolTurn = (
+    protocol: 'a2a' | 'agui',
     principal: { tenantId: string; subject: string },
     id: string,
     prompt: string,

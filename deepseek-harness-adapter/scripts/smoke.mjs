@@ -137,11 +137,11 @@ try {
     assert.deepEqual((await card.json()).supportedInterfaces.map(entry => entry.url), [rpc + '/a2a', rpc + '/a2a/rest'])
     const response = await post(rpc + '/a2a', { jsonrpc: '2.0', id: 1, method: 'SendMessage',
         params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'hi' }] },
-            configuration: { returnImmediately: false } } }, { 'a2a-version': '1.0' })
+            configuration: { returnImmediately: false } } }, { 'a2a-version': '1.0', [idHeader]: 'a2a-first' })
     const body = await response.json()
     assert.match(JSON.stringify(body.result ?? body), /Hello/, JSON.stringify(body))
     const task = async (method, params) => {
-        const response = await post(rpc + '/a2a', { jsonrpc: '2.0', id: 2, method, params }, { 'a2a-version': '1.0' })
+        const response = await post(rpc + '/a2a', { jsonrpc: '2.0', id: 2, method, params }, { 'a2a-version': '1.0', [idHeader]: 'a2a-cancel' })
         const reply = await response.json()
         assert.ok(reply.result, JSON.stringify(reply))
         return reply.result
@@ -173,7 +173,7 @@ try {
     const deniedAgui = await post(rpc + '/ag-ui', aguiRequest, { authorization: 'Bearer invalid-test-key' })
     assert.equal(deniedAgui.status, 401)
     await deniedAgui.text()
-    const agui = await post(rpc + '/ag-ui', aguiRequest)
+    const agui = await post(rpc + '/ag-ui', aguiRequest, { [idHeader]: 'agui-thread' })
     const events = await agui.text()
     assert.match(events, /TEXT_MESSAGE_CONTENT/)
     assert.match(events, /TOOL_CALL_RESULT/)

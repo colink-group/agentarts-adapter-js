@@ -18,7 +18,12 @@ export class EventStoreRunner implements HarnessRunner {
         const key = protocolFingerprint(request.eventId)
         const options = { ...request.options }
         for (const name of ['eventId', 'attempt', 'sessionId', 'prompt', 'message', 'input', 'action', 'stream']) delete options[name]
-        const fingerprint = protocolFingerprint([request.prompt, options])
+        // Keep the pre-header fingerprint for headerless requests so an upgrade can
+        // still replay events written by the previous version. A header-bearing
+        // retry has its own fingerprint and never falls back to the old one.
+        const fingerprint = request.assignedSessionId === undefined
+            ? protocolFingerprint([request.prompt, options])
+            : protocolFingerprint([request.prompt, options, request.assignedSessionId])
         const attempt = request.attempt ?? 1
         const claimed = await this.storage.update<RecordValue>(scope, key, previous => {
             if (!previous || (previous.fingerprint === fingerprint && attempt > previous.attempt && retryable(previous.result))) {

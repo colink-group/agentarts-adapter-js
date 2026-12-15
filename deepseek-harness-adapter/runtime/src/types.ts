@@ -83,12 +83,21 @@ export interface TurnRequest {
     prompt: string
     cwd?: string
     /**
-     * DSH session id (the persistence key, as returned by `session/list`).
-     * When set, the runtime runs `session/resume` instead of `session/new`;
-     * the resume response carries no id, so this value is kept as-is.
-     * The cwd must match the persisted session, otherwise the turn fails 409.
+     * DSH session id to resume (the persistence key, as returned by
+     * `session/list`). When set, the runtime runs `session/resume` instead of
+     * `session/new`; the resume response carries no id, so this value is kept
+     * as-is. The cwd must match the persisted session, otherwise the turn fails
+     * 409, and a missing session fails 404: this is an explicit resume and is
+     * never materialized.
      */
     acpSessionId?: string
+    /**
+     * DSH session id assigned by the transport for a new session. Unlike
+     * {@link acpSessionId}, a missing session may be materialized once before
+     * `session/resume`; an existing session is resumed as-is. Ignored when
+     * {@link acpSessionId} explicitly selects the same id for resume.
+     */
+    assignedSessionId?: string
     mcpServers?: AcpMcpServer[]
     gateway?: GatewayConfig
     systemPrompt?: string
@@ -101,6 +110,8 @@ export interface SessionEntry {
     key: string
     /** DSH session id; used for ACP calls, event routing and prompt-file naming. */
     acpSessionId: string
+    /** Remember whether the transport assigned this id, including an absent header. */
+    assignedSessionId?: string
     cwd: string
     mcpServers: AcpMcpServer[]
     createdAt: number
@@ -186,19 +197,10 @@ export interface TurnOptions {
     turnControl?: boolean
     skills?: readonly string[]
     requestId?: string
-    sessionStore?: SessionStore
-    /** Apply the transport's workspace rules to requested and bound directories. */
+    /** Apply the transport's workspace rules to requested and persisted directories. */
     resolveCwd?: (cwd: string) => Promise<string>
     /** Suppress retractable text previews while still emitting committed ACP chunks. */
     committedTextOnly?: boolean
-}
-
-export type SessionBinding = Pick<SessionEntry, 'acpSessionId' | 'cwd'>
-
-/** Keys are internal, scoped session keys derived by the calling transport. */
-export interface SessionStore {
-    get(sessionId: string): Promise<SessionBinding | undefined>
-    bind(sessionId: string, binding: SessionBinding): Promise<void>
 }
 
 export interface TurnHandle {

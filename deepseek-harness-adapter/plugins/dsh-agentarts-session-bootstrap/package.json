@@ -1,0 +1,17 @@
+{
+    "name": "@agentarts/dsh-agentarts-session-bootstrap",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "description": "Materialize an externally assigned DSH session id so the ACP bridge can resume it",
+    "main": "./index.mjs",
+    "exports": { ".": "./index.mjs", "./package.json": "./package.json" },
+    "files": ["index.mjs", "state.mjs", "cordis.patch.yml", "README.md"],
+    "engines": { "dsh": "0.2.2-rc.3" },
+    "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+    "devDependencies": {
+        "@deepseek-ai/cordis": "~4.1.0",
+        "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.2-rc.3"
+    },
+    "scripts": { "build": "node --check index.mjs && node --check state.mjs" }
+}

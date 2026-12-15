@@ -61,6 +61,15 @@ describe('decodeRequest', () => {
         expect(decodeRequest({ prompt: 'x', eventId: '' }).eventId).toBeUndefined()
     })
 
+    it('keeps the header id separate from the payload session id', () => {
+        expect(decodeRequest({ prompt: 'x', sessionId: 'body-1' }, 'header-1')).toMatchObject({
+            sessionId: 'body-1',
+            assignedSessionId: 'header-1',
+        })
+        expect(decodeRequest({ prompt: 'x' }, 'header-1').assignedSessionId).toBe('header-1')
+        expect(decodeRequest({ prompt: 'x' }).assignedSessionId).toBeUndefined()
+    })
+
     it('rejects a payload without a prompt', () => {
         expect(() => decodeRequest({ prompt: '' })).toThrowError(/prompt is required/)
         try {
@@ -223,6 +232,30 @@ describe('DshRunner', () => {
             DSH_ACP_PERMISSION_MODE: 'allow',
         })
     }
+
+    it('keeps a payload-assigned session id out of the runtime when the header is absent', async () => {
+        const dsh = new DshRunner(config())
+        const runTurn = vi.spyOn(dsh.runtime, 'runTurn').mockResolvedValue({
+            events: (async function* () {})(),
+            result: Promise.resolve(result({ output: 'ok' })),
+            cancel: () => undefined,
+        } as never)
+        try {
+            await dsh.runTurn({ sessionId: 's', prompt: 'hi', options: { assignedSessionId: 'body-only' } })
+            await dsh.runTurn({
+                sessionId: 's',
+                prompt: 'hi',
+                assignedSessionId: 'header-id',
+                options: { assignedSessionId: 'body-only' },
+            })
+            const inputs = runTurn.mock.calls.map(([input]) => input)
+            expect(inputs[0]?.assignedSessionId).toBeUndefined()
+            expect(inputs[1]?.assignedSessionId).toBe('header-id')
+        } finally {
+            runTurn.mockRestore()
+            await dsh.dispose()
+        }
+    })
 
     it('projects runtime events and rejects invalid payloads', async () => {
         const dsh = new DshRunner(config())

@@ -48,7 +48,7 @@ function a2aOptions({ executeTurn, ...options }: ProtocolOptions, publicBase: st
                 await ctx.emitArtifact(sdk.Artifact.fromJSON({ artifactId: 'answer', parts: [{ text: value, mediaType: 'text/plain' }] }))
                 published = value
             }
-            const result = await executeTurn(ctx.principal, ctx.task.contextId, prompt, ctx.signal, async e => {
+            const result = await executeTurn('a2a', ctx.principal, ctx.task.contextId, prompt, ctx.signal, async e => {
                 if (e.type === 'text_delta' && e.channel === 'message') {
                     text += String(e.delta)
                     if (published === undefined || text.length - published.length >= 4096) await publish(text)

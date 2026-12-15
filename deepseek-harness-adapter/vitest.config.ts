@@ -6,6 +6,7 @@ export default defineConfig({
     include: [
       '{helper,precheck}/test/**/*.test.ts',
       'plugins/dsh-agentarts-{assistant-stream,task-optimizer,session-checkpoint-policy,session-persistence-jsonl}/test/**/*.test.ts',
+      'plugins/dsh-agentarts-session-bootstrap/test/**/*.test.mjs',
     ],
     testTimeout: 30_000,
   },

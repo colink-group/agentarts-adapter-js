@@ -50,7 +50,8 @@ try {
     writeFileSync(join(staging, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
 
     for (const component of components) copyBuild(`${component}/dist`, `${component}/dist`)
-    for (const component of [...protocolPlugins, 'plugins/dsh-agentarts-turn-control']) {
+    for (const component of [...protocolPlugins, 'plugins/dsh-agentarts-turn-control',
+        'plugins/dsh-agentarts-session-bootstrap']) {
         const { files } = readJson(join(workspace, component, 'package.json'))
         for (const file of ['package.json', ...files]) {
             if (file !== 'dist') copy(`${component}/${file}`)

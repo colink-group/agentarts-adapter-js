@@ -15,7 +15,11 @@
 
 本地直连使用 `AGENTARTS_PROTOCOL_TOKEN` 配置 Bearer。经网关调用时，按网关的入站认证配置构造请求。只接收网关已鉴权请求的单一身份部署可按 [协议鉴权模式](../adapter/README.md#协议鉴权模式) 配置 `trusted_gateway`。
 
-新对话和续聊都发送 `query`，并在同一会话内复用 `X-Hw-Agentarts-Session-Id`。当模型凭据需要通过 Agent Identity 解析时，Adapter 从网关请求上下文取得 WAT。
+新对话和续聊都发送 `query`，并在同一会话内复用 `X-Hw-Agentarts-Session-Id`。该值直接作为 DSH 存档 ID，Adapter 不再读写旧版随机 ID 映射。续聊省略 `project_dir` 时，即使进程重启也会从 DSH 存档恢复目录，并重新校验目录是否在工作区内。当模型凭据需要通过 Agent Identity 解析时，Adapter 从网关请求上下文取得 WAT。
+
+首轮预创建失败或取消后，使用原请求头 ID 重试。插件只会在取得写锁并确认 JSONL 日志属于本次失败尝试且未发生变化时，隔离该文件并重建。无法确认归属或远端存档尚未回滚时，返回 503 `session_bootstrap_incomplete`，请联系运维核实存档。平台分配的 ID 没有存档时会创建新会话。仅显式恢复 `acpSessionId` 时，缺少存档返回 404。同一 ID 正在预创建时返回 409。
+
+核验会话是否持久化时，请先关闭/释放该会话，再按相同 `project_dir` 调用 `session/list`：DSH 会过滤掉仍处于活动状态的会话，首轮刚结束时列表里看不到它是正常现象。
 
 `project_dir` 可以选择部署工作区内的目录。同一会话使用该目录的实际路径，续聊省略 `project_dir` 时沿用已有目录。
 

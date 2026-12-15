@@ -14,6 +14,7 @@ import {
 } from './gateway.js'
 import { InteractivePermissions, PermissionBroker, permissionOutcome, type PermissionOption } from './permission.js'
 import { SystemPromptStore, normalizeSystemPromptMode } from './prompt.js'
+import { SESSION_BOOTSTRAP_PATCH, SessionBootstrapClient } from './session-bootstrap.js'
 import { TURN_CONTROL_PATCH, TurnControlClient } from './turn-control.js'
 import type {
     AcpMcpServer,
@@ -21,7 +22,6 @@ import type {
     RuntimeConfig,
     RuntimeEvent,
     SessionEntry,
-    SessionStore,
     TextChannel,
     TurnHandle,
     TurnInterruptIntent,
@@ -87,6 +87,7 @@ export class AcpRuntime {
     private client: AcpClient | null = null
     private clientPromise: Promise<AcpClient> | null = null
     private controls?: TurnControlClient
+    private bootstrap?: SessionBootstrapClient
     private readonly sessions = new Map<string, SessionEntry>()
     private readonly byAcp = new Map<string, SessionEntry>()
     private readonly queues = new Map<string, Set<() => void>>()
@@ -276,7 +277,11 @@ export class AcpRuntime {
         const client = this.client
         this.client = null
         this.clientPromise = null
+        // Stop the child (and its mailbox poller) before removing its mailbox.
         if (client !== null) await client.dispose()
+        const bootstrap = this.bootstrap
+        this.bootstrap = undefined
+        await bootstrap?.dispose()
         this.promptStore.dispose()
         rmSync(this.runnerDir, { recursive: true, force: true })
     }
@@ -328,13 +333,20 @@ export class AcpRuntime {
         const controls = this.enableTurnControl
             ? new TurnControlClient(this.runnerDir, this.config.acpEnv.AGENTRUN_DIR ?? '.') : undefined
         this.controls = controls
+        const bootstrap = new SessionBootstrapClient(this.runnerDir)
+        this.bootstrap = bootstrap
         const client = new AcpClient({
             command: this.config.acpCommand,
-            args: controls ? [...this.config.acpArgs, '--patch', TURN_CONTROL_PATCH] : this.config.acpArgs,
+            args: [
+                ...this.config.acpArgs,
+                ...(controls ? ['--patch', TURN_CONTROL_PATCH] : []),
+                '--patch', SESSION_BOOTSTRAP_PATCH,
+            ],
             cwd: this.runnerDir,
             env: {
                 ...this.config.acpEnv,
                 ...controls?.env,
+                ...bootstrap.env,
                 DSH_ACP_TOKEN_STREAM: this.config.tokenStream ? '1' : '0',
                 DSH_SYSTEM_PROMPT_DIR: this.promptStore.dir,
             },
@@ -352,6 +364,10 @@ export class AcpRuntime {
             this.initialized = false
             this.client = null
             this.clientPromise = null
+            if (this.bootstrap === bootstrap) {
+                this.bootstrap = undefined
+                void bootstrap.dispose().catch(() => undefined)
+            }
             this.sessions.clear()
             this.byAcp.clear()
         })
@@ -375,33 +391,31 @@ export class AcpRuntime {
     }
 
     private async openSession(request: TurnRequest, options?: TurnOptions, signal?: AbortSignal) {
-        const store = options?.sessionStore
-        if (store && request.acpSessionId !== undefined) {
-            throw new RuntimeError('ACP session is assigned by the runtime', {
-                code: 'invalid_request', statusCode: 400,
-            })
-        }
         const existing = this.sessions.get(request.sessionId)
         if (existing?.quarantined) throw new RuntimeError('session cleanup required', {
             code: 'session_unavailable', statusCode: 503,
         })
-        const stored = store && !existing ? await waitForSetup(store.get(request.sessionId), signal) : undefined
-        const binding = existing ?? stored
-        const requestedCwd = path.resolve(request.cwd ?? (store ? binding?.cwd : undefined) ?? this.config.workspaceCwd)
         const resolveCwd = options?.resolveCwd
-        const cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
-        if (binding && binding.cwd !== cwd) {
-            let boundCwd = binding.cwd
-            if (resolveCwd) {
-                boundCwd = boundCwd === requestedCwd ? cwd : await waitForSetup(resolveCwd(boundCwd), signal)
-            }
-            if (boundCwd !== cwd) {
-                throw new RuntimeError('session cwd mismatch', { code: 'session_cwd_mismatch', statusCode: 409 })
-            }
+        const requestedCwd = path.resolve(request.cwd ?? (resolveCwd ? existing?.cwd : undefined) ?? this.config.workspaceCwd)
+        let cwd = resolveCwd ? await waitForSetup(resolveCwd(requestedCwd), signal) : requestedCwd
+        if (existing && existing.cwd !== cwd) {
+            throw new RuntimeError('session cwd mismatch', { code: 'session_cwd_mismatch', statusCode: 409 })
+        }
+        if (existing && (request.acpSessionId !== undefined
+            ? request.acpSessionId !== existing.acpSessionId
+            : request.assignedSessionId !== existing.assignedSessionId)) {
+            throw new RuntimeError('session identifier changed', { code: 'session_conflict', statusCode: 409 })
+        }
+        if (request.acpSessionId !== undefined && request.assignedSessionId !== undefined
+            && request.acpSessionId !== request.assignedSessionId) {
+            throw new RuntimeError('conflicting DSH session identifiers', {
+                code: 'session_conflict', statusCode: 409,
+            })
         }
         if (existing) return { entry: existing, reused: true }
 
-        const previousAcpId = stored?.acpSessionId ?? request.acpSessionId
+        // Explicit resume must never create a missing archive.
+        const previousAcpId = request.acpSessionId ?? request.assignedSessionId
         if (previousAcpId && this.byAcp.has(previousAcpId)) {
             throw new RuntimeError('ACP session is already attached', { code: 'session_conflict', statusCode: 409 })
         }
@@ -417,9 +431,28 @@ export class AcpRuntime {
         }
 
         if (signal?.aborted) throw cancelledBeforeStart()
+        let reused = false
         let acpSessionId: string
         let configOptions: unknown
         if (previousAcpId !== undefined) {
+            const bootstrap = this.bootstrap
+            if (bootstrap === undefined) {
+                throw new RuntimeError('session bootstrap is unavailable', {
+                    code: 'session_bootstrap_unavailable', statusCode: 503,
+                })
+            }
+            if (request.acpSessionId !== undefined) {
+                await bootstrap.check(previousAcpId, cwd, signal)
+            } else {
+                const useStoredCwd = resolveCwd !== undefined && request.cwd === undefined
+                const prepared = await bootstrap.ensure(previousAcpId, cwd, signal, useStoredCwd)
+                reused = prepared.reused
+                // Treat a directory read from storage like a caller-supplied project.
+                if (useStoredCwd && reused && prepared.cwd !== cwd) {
+                    cwd = await waitForSetup(resolveCwd(prepared.cwd), signal)
+                }
+            }
+            if (signal?.aborted) throw cancelledBeforeStart()
             // `session/resume` only answers with config options: the DSH session id
             // stays the one the caller passed (it is the persistence key).
             const resumed = await client
@@ -451,6 +484,7 @@ export class AcpRuntime {
         const entry: SessionEntry = {
             key: request.sessionId,
             acpSessionId,
+            ...(request.assignedSessionId === undefined ? {} : { assignedSessionId: request.assignedSessionId }),
             cwd,
             mcpServers,
             createdAt: Date.now(),
@@ -460,8 +494,6 @@ export class AcpRuntime {
             if (signal?.aborted) throw cancelledBeforeStart()
             await this.applyModelConfig(client, entry, configOptions)
             if (signal?.aborted) throw cancelledBeforeStart()
-            if (store && !stored) await store.bind(entry.key, { acpSessionId, cwd })
-            if (signal?.aborted) throw cancelledBeforeStart()
         } catch (error) {
             await client.closeSession(entry.acpSessionId).catch(() => {})
             throw error
@@ -469,7 +501,7 @@ export class AcpRuntime {
         this.sessions.set(entry.key, entry)
         this.byAcp.set(entry.acpSessionId, entry)
         this.prune()
-        return { entry, reused: stored !== undefined }
+        return { entry, reused }
     }
 
     private async applyModelConfig(

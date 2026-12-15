@@ -31,6 +31,9 @@ export function normalizePayload(payload: unknown, context?: RequestContext): Tu
         ...(asString(body.acpSessionId) === null
             ? {}
             : { acpSessionId: asString(body.acpSessionId) as string }),
+        ...(asString(body.assignedSessionId) === null
+            ? {}
+            : { assignedSessionId: asString(body.assignedSessionId) as string }),
         ...(body.mcpServers === undefined ? {} : { mcpServers: body.mcpServers as never }),
         ...(body.gateway === undefined ? {} : { gateway: body.gateway as never }),
         ...(asString(body.systemPrompt) === null

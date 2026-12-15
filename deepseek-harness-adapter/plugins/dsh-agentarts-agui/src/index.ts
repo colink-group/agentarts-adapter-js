@@ -36,7 +36,7 @@ export function createAguiProtocol({ executeTurn, ...options }: ProtocolOptions,
         let text = ''
         let opened = false
         let corrected = false
-        const result = await executeTurn(ctx.principal, input.threadId, prompt, ctx.signal, e => {
+        const result = await executeTurn('agui', ctx.principal, input.threadId, prompt, ctx.signal, e => {
             if (e.type === 'text_delta' && e.channel === 'message') {
                 if (!opened) {
                     ctx.emit({ type: EventType.TEXT_MESSAGE_START, role: 'assistant', messageId: textId })

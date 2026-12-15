@@ -5,6 +5,8 @@ export interface HarnessRequest {
     stream?: boolean
     eventId?: string
     attempt?: number
+    /** Platform ID or a stable protocol-scoped fallback. Omit to let ACP mint an ID. */
+    assignedSessionId?: string
     options?: Record<string, unknown>
 }
 

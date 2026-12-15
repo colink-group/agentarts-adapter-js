@@ -1,0 +1,6 @@
+# Insert the session-bootstrap mailbox plugin. The Adapter passes this file to
+# `dsh acp --patch` and points DSH_AGENTARTS_BOOTSTRAP_DIR at the child-private
+# mailbox directory.
+- insert:
+    - id: dsh-agentarts-session-bootstrap
+      name: './index.mjs'

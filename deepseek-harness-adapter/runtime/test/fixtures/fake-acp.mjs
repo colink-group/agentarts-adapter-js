@@ -4,6 +4,39 @@
  * Emits token-marked chunks followed by the committed block, then end_turn.
  */
 import { createInterface } from 'node:readline'
+import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// Stand in for the session-bootstrap Host plugin so resume tests can attach an
+// externally assigned id. The runtime passes its child-private mailbox here.
+const bootstrapMailbox = process.env.DSH_AGENTARTS_BOOTSTRAP_DIR
+if (bootstrapMailbox !== undefined && bootstrapMailbox !== '') {
+    writeFileSync(join(bootstrapMailbox, 'ready'), '')
+    const responder = setInterval(() => {
+        let names
+        try {
+            names = readdirSync(bootstrapMailbox)
+        } catch {
+            return
+        }
+        for (const name of names) {
+            if (!name.endsWith('.request')) continue
+            const response = join(bootstrapMailbox, name.replace(/\.request$/, '.response'))
+            if (names.includes(name.replace(/\.request$/, '.response'))) continue
+            try {
+                const body = JSON.parse(readFileSync(join(bootstrapMailbox, name), 'utf8'))
+                const temporary = response + '.tmp'
+                writeFileSync(temporary, JSON.stringify({
+                    ok: true, sessionId: body.sessionId, cwd: body.cwd, reused: false, nonce: body.nonce,
+                }))
+                renameSync(temporary, response)
+            } catch {
+                // The client withdraws its request when the turn aborts.
+            }
+        }
+    }, 10)
+    responder.unref()
+}
 
 const expectedKey = process.env.FAKE_ACP_EXPECT_MODEL_API_KEY
 if (expectedKey !== undefined && process.env.MODEL_API_KEY !== expectedKey) {

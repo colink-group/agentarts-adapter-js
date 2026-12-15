@@ -72,6 +72,21 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
 
 A2A 的会话使用认证身份与 contextId 定位。断开订阅后可查询或重新订阅任务，显式 CancelTask 会取消执行。AG-UI 使用认证身份与 threadId 定位会话，支持文本、工具调用和工具结果，断连会取消运行。两个入口目前接收文本输入。ACP 工具授权走 DSH permission 策略或回调。
 
+### 会话 ID 与重启续聊
+
+Managed Chat 使用 `x-hw-agentarts-session-id` 作为 DSH 存档 ID。A2A 和 AG-UI 带此头时也使用原值。调用方应当在同一会话中持续发送相同的头，并为独立会话分配不同的 ID。网关负责校验平台会话的归属。
+
+A2A 和 AG-UI 省略该头时，Adapter 对以下数组做 `JSON.stringify`，按 UTF-8 计算 SHA-256，使用小写十六进制摘要作为 DSH ID。
+
+| 协议 | 摘要输入 |
+| --- | --- |
+| A2A | `["a2a", tenantId, subject, contextId]` |
+| AG-UI | `["agui", tenantId, subject, threadId]` |
+
+续聊时复用 A2A 返回的 `contextId` 或 AG-UI 的 `threadId`。每轮的消息 ID、任务 ID 和运行 ID 不参与计算。默认鉴权使用部署级身份，同一部署下多个用户需要使用互不重复的会话 ID。切换是否传头可能指向另一份存档，运行中的同一会话键更换 ID 会返回冲突。
+
+Adapter 直接按 DSH ID 查询存档，不再读写旧版随机 ACP ID 的本地映射。请保留 DSH 会话存储、协议历史与任务记录。Managed Chat 续聊省略 `project_dir` 时从存档恢复目录并校验工作区范围。
+
 ### 通过 DSH profile 独立加载协议插件
 
 `agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.11` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。

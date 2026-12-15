@@ -234,8 +234,11 @@ sequenceDiagram
 | `queues` | 调用方 `sessionId` | 等待者 `Set`（FIFO） | 同会话串行闸门（不同会话并行） |
 
 - **串行与配额**：`acquire()` 用「每会话等待者队列 + 移交令牌」保证同 `sessionId` 同时只有一个回合；排队超过 `queueTimeoutMs`（默认 60s）→ 503 `queue_timeout`，等待期间 `signal` abort → 499 `cancelled`；先到先服务，取消者不会插队。
-- **会话复用**：命中 `sessions` 且 `cwd` 一致即复用，事件里 `reused: true`；否则 `session/new`（或 `session/resume`，当请求带 `acpSessionId`）。请求的 MCP server 会与 Gateway 解析结果、部署级 `AGENTRUN_ACP_MCP_SERVERS` 按名字合并。
-- **恢复会话（resume）**：请求带 `acpSessionId` 时走 `session/resume`。ACP 的 `ResumeSessionResponse` **只有 `configOptions`、没有 sessionId**，因此运行时沿用请求里传入的 id（它是 DSH 的持久化主键）。DSH 侧四道前置条件映射为：cwd 与持久化 header 不一致 → 409 `session_cwd_mismatch`；会话不存在或 origin 为 subagent → 404 `session_not_found`；会话仍处于活动状态 → 409 `session_conflict`；成功则继续用 `configOptions` 应用模型配置。`session/new` 若未返回 id，则按上游异常 502 `acp_error` 处理，不会落成 `undefined`。
+- **会话复用**。Adapter 使用协议和身份作用域内的键管理并发，直接以 `assignedSessionId` 作为 DSH 存档 ID。运行中更改分配的 ID 会返回 409。Managed Chat 使用平台请求头，A2A 与 AG-UI 缺少该头时使用[稳定的协议会话摘要](../adapter/README.md#会话-id-与重启续聊)。Adapter 不维护持久化 ID 映射。Managed Chat 省略项目目录时，优先复用活跃会话目录，冷启动则读取 DSH 存档头并校验工作区。请求的 MCP server 会与 Gateway 解析结果、部署级 `AGENTRUN_ACP_MCP_SERVERS` 按名字合并。
+- **会话预创建**。ACP 的 `session/new` 由 DSH 生成随机 ID。上游首次分配 ID 时，Runtime 通过私有邮箱请求 Host 插件执行 `agents.create({ sessionId, meta: { cwd }, signal, setup })`、`sessions.flush(agent.session)` 和 `await handle.dispose()`，再调用官方 `session/resume`。插件在 `setup` 中记录本次创建的会话头，便于识别启动监听器失败后留下的日志。
+- **恢复检查**。插件在查询存档前按存储与 ID 独占处理，竞争者返回 409。创建前写入 `pending`，工厂在 `setup` 中记录会话 ID、工作目录和创建时间，确保启动监听器刷盘前已有记录。持有写句柄时，插件还会记录已发布的日志路径与版本。成功释放后复核存档和取消状态才移除标记。失败标记不按时间过期。
+- **异常退出**。重试时核对 JSONL 的创建时间、路径和版本，取得写锁后再次核对。若首次刷盘时进程退出、尚未记下版本，只允许隔离空日志或仅含已知启动配置的日志。存档变化、存在对话或未知事件且没有版本记录、归属不明时保留存档和标记，返回 503 `session_bootstrap_incomplete`。Runtime 提示运维核实待处理记录和存档归属，隐藏底层错误及文件路径。显式恢复只检查实际 DSH ID，存档丢失时返回 404。邮箱握手超时为 5 秒。存储目录和恢复步骤见[插件说明](../plugins/dsh-agentarts-session-bootstrap/README.md)。
+- **恢复会话（resume）**：显式 `acpSessionId` 和分配的 `assignedSessionId` 均走 `session/resume`。只有分配的 ID 可在缺少存档时预创建。未提供两个字段时使用 `session/new`。ACP 的 `ResumeSessionResponse` **只有 `configOptions`、没有 sessionId**，因此运行时沿用选中的 id（它是 DSH 的持久化主键）。DSH 侧四道前置条件映射为：cwd 与持久化 header 不一致 → 409 `session_cwd_mismatch`；会话不存在或 origin 为 subagent → 404 `session_not_found`；会话仍处于活动状态 → 409 `session_conflict`；成功则继续用 `configOptions` 应用模型配置。`session/new` 若未返回 id，则按上游异常 502 `acp_error` 处理，不会落成 `undefined`。
 - **模型应用**：新建会话后按 `session/new` 返回的 `configOptions` 选中模型。`rc.3` 把 provider+model 编成一个不透明选择值，因此按 `[provider, model]` 路由匹配（provider 缺省依次尝试 `agentarts-model`、`deepseek-official`）；匹配不到直接 502 `model_unavailable`，不会静默跑错模型。`DSH_ACP_REASONING_EFFORT` 直传。
 - **会话退役（quarantine）**：`retireSession()` 先把入口标记 `quarantined` 再 `session/close`，成功后删除本地映射；关闭失败则保持隔离，后续 `runTurn` 直接 503 `session_unavailable`，避免复用状态可疑的会话。回合超时也会走退役。
 - **TTL 淘汰**：`prune()` 在开会话成功/失败路径触发，只淘汰「无进行中回合且空闲超过 `sessionTtlMs`」的条目，并同步清 `byAcp` 与提示词文件。
@@ -412,7 +415,7 @@ export type * from './types.js'
 | 方向 | 方法 | 用途 |
 | --- | --- | --- |
 | client → agent | `initialize` | `protocolVersion: 1`，声明无 fs/terminal 能力 |
-| client → agent | `session/new` / `session/resume` | 建/恢复会话，带 `cwd` + `mcpServers`；`resume` 的响应仅含 `configOptions`（id 沿用请求值），并要求 cwd 与持久化会话一致、会话未激活 |
+| client → agent | `session/new` / `session/resume` | 建/恢复会话，带 `cwd` + `mcpServers`；`resume` 的响应仅含 `configOptions`（id 沿用请求值），并要求 id 已物化、cwd 与持久化会话一致、会话未激活；托管入口在 `resume` 前先经 bootstrap 邮箱物化上游 id |
 | client → agent | `session/list` | 管理动作 `list` |
 | client → agent | `session/set_config_option` | model / reasoning_effort / 任意 configId |
 | client → agent | `session/prompt` | 回合主体，`prompt:[{type:'text'}]`，无请求超时 |
@@ -526,6 +529,7 @@ export type * from './types.js'
 | `session_not_found` | 404 | `set_config` 传了未知会话；或 `acpSessionId` 不可恢复（不存在 / origin 为 subagent） |
 | `session_cwd_mismatch` | 409 | 同 `sessionId` 换 `cwd` |
 | `session_conflict` | 409 | 请求的 `acpSessionId` 已被别的会话占用 |
+| `session_bootstrap_incomplete` | 503 | 会话预创建未完成，无法安全恢复 |
 | `session_unavailable` | 503 | 会话正在退役/已被关闭（`quarantined`） |
 | `queue_timeout` | 503 | 同会话排队超过 `queueTimeoutMs` |
 | `output_limit` | 503 | 回合事件超出缓冲预算（4MB / 1024 条） |
@@ -577,9 +581,10 @@ export type * from './types.js'
 | `metadata.test.ts` | 7 | `DSH_ACP_CHILD_ENV` 非法输入、托管元数据映射到 model/persona、平台凭证不进子进程、并发上限回退、删除的 `mcp_gateway_config` 不再生效 |
 | `mcp-startup.test.ts` | 11 | 真实 Cordis 下 create/resume 非阻塞、真实 Fiber 清理、多 MCP 并发、后台重试、非 MCP 不受影响、foreground/strict、卸载恢复及非法配置 |
 | `runtime.test.ts` | 10 | token 流 + 提交文本为最终 output、会话复用、FIFO 与 abort、排队超时、非响应 prompt 退役、事件预算与 `output_limit`、Gateway 发现期取消、模型路由与部署级 MCP |
-| `runtime-management.test.ts` | 9 | `list`、`close`（重复关闭）、`setConfig`（全字段 + 404）、`cancelSession`、cwd 冲突 409、dispose 幂等与 503；resume 沿用请求 id 且不建新会话、resume 失败映射（409/404/409）、缺 id → 502 |
+| `runtime-management.test.ts` | 17 | `list`、`close`（重复关闭）、`setConfig`（全字段 + 404）、`cancelSession`、cwd 冲突 409、dispose 幂等与 503；resume 沿用请求 id 且不建新会话、resume 失败映射（409/404/409）、缺 id → 502、未完成的显式 ID 在 ACP 之前被拒、恢复项目的工作区校验 |
+| `session-bootstrap.test.ts` | 18 | 版本化请求与 check-only 请求、复用与失败码映射（400/404/409/502/503）、未完成预创建的运维提示保留、响应不匹配/超时/取消 |
 | `index.test.ts` | 1 | 包入口可导入 |
-| **合计** | **121** | 13 个文件全部通过 |
+| **合计** | **143** | 14 个文件全部通过 |
 
 未被单测覆盖的关键路径（供补充用例参考）：子进程崩溃后的 `ensureClient` 竞态重建、`text_correction` 对账、`replace-all` 提示词、`prune` 的实际淘汰、`mcp-sse-bridge.mjs` 的 SSE 中继。
 

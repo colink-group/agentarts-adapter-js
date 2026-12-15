@@ -9,6 +9,9 @@ export function decodeRequest(body: Record<string, unknown>, fallback?: string |
     return {
         prompt,
         sessionId: typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : fallback || randomUUID(),
+        // The upgrade header (x-hw-agentarts-session-id) is the DSH id; a payload
+        // sessionId only names the adapter-side session.
+        ...(typeof fallback === 'string' && fallback !== '' ? { assignedSessionId: fallback } : {}),
         stream: body.stream !== false,
         eventId: typeof body.eventId === 'string' && body.eventId ? body.eventId : undefined,
         attempt: typeof body.attempt === 'number' && Number.isSafeInteger(body.attempt) && body.attempt > 0 ? body.attempt : 1,
