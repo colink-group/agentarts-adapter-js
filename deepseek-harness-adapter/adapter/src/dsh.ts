@@ -1,10 +1,12 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
-import { AgentArtsRuntimeContext, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import type { ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
-import type { HostedDshConfig } from './acp-config.js'
-import { waitForCredentialSetup } from './credential.js'
+import { requireDeploymentWorkloadAccessToken, type HostedDshConfig } from './acp-config.js'
+import { SdkCredentialProvider, waitForCredentialSetup, type CredentialProvider } from './credential.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
+import { runPlaygroundTurn } from './playground.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
 interface ManagedChatTurn {
@@ -35,11 +37,16 @@ async function resolveProjectDir(root: string, requested: string): Promise<strin
 export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
     private prepareCredentials: HostedDshConfig['prepareCredentials']
+    private readonly preparePlaygroundDefaults: HostedDshConfig['preparePlaygroundDefaults']
+    private readonly playgroundResources: HostedDshConfig['playgroundResources']
     private credentialSetup?: Promise<void>
     private readonly shutdown = new AbortController()
 
-    constructor({ prepareCredentials, ...config }: HostedDshConfig) {
+    constructor({ prepareCredentials, preparePlaygroundDefaults, playgroundResources, ...config }: HostedDshConfig,
+        private readonly playgroundCredentials: CredentialProvider = SdkCredentialProvider.fromRegion()) {
         this.prepareCredentials = prepareCredentials
+        this.preparePlaygroundDefaults = preparePlaygroundDefaults
+        this.playgroundResources = playgroundResources
         this.runtime = new AcpRuntime(config, true)
     }
 
@@ -93,18 +100,30 @@ export class DshRunner implements HarnessRunner {
             .catch(error => { throw toRuntimeError(error) })
     }
 
+    async runPlayground(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal) {
+        const execution = AbortSignal.any([signal, this.shutdown.signal])
+        return runPlaygroundTurn(body, {
+            defaults: async () => {
+                const inherited = this.prepareCredentials && await this.preparePlaygroundDefaults?.({
+                    model: body.model_config === undefined,
+                    mcp: body.tools?.mcp_config === undefined,
+                }, execution)
+                return { ...this.runtime.config, ...inherited }
+            },
+            resources: this.playgroundResources,
+            provider: this.playgroundCredentials,
+            requestId,
+            signal: execution,
+        })
+    }
+
     private async ensureCredentials(signal?: AbortSignal): Promise<void> {
         if (!this.prepareCredentials) return
         this.shutdown.signal.throwIfAborted()
         const cancelled = () => new RuntimeError('round cancelled before prompt', { code: 'cancelled', statusCode: 499 })
         if (signal?.aborted) throw cancelled()
 
-        const workloadAccessToken = AgentArtsRuntimeContext.getWorkloadAccessToken()
-        if (!workloadAccessToken) {
-            throw new RuntimeError('A workload access token is required to resolve deployment credentials', {
-                code: 'missing_workload_access_token', statusCode: 401,
-            })
-        }
+        const workloadAccessToken = requireDeploymentWorkloadAccessToken()
         // Concurrent authenticated turns share the attempt. A failed attempt leaves the next turn free to retry.
         this.credentialSetup ??= this.prepareCredentials(workloadAccessToken, this.shutdown.signal)
             .then(config => {

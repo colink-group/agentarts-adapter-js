@@ -123,7 +123,7 @@ it.each([
                 signal: AbortSignal.timeout(8000),
             })
 
-        // SDK 0.0.11 requires the original header before it invokes the authenticator.
+        // Managed Chat requires the original header with this adapter configuration.
         const stripped = await request('history?page_idx=1', undefined, '')
         expect(stripped.status).toBe(401)
         await stripped.text()

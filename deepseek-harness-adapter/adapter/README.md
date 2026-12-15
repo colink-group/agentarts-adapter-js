@@ -13,7 +13,7 @@ AGENT_SERVER_PORT=18092 node adapter/dist/main.js
 ```
 
 - `GET /ping` 反映 ACP 握手、恢复和 SDK 容量状态。部署凭证待解析时，`Healthy` 表示已可接收首个推理请求。全局准入上限由 `AGENTRUN_MAX_CONCURRENCY` 设置，默认 15。WS 按在途轮次占用名额。
-- Managed Chat 提供 `POST /v1/chat/completions`、`POST /v1/chat/interrupt` 和 `GET /v1/chat/history`。三个接口都使用 `X-Hw-Agentarts-Session-Id` 定位会话。
+- Managed Chat 提供 `POST /v1/chat/completions`、`POST /v1/chat/playground`、`POST /v1/chat/interrupt` 和 `GET /v1/chat/history`。这些接口使用 `X-Hw-Agentarts-Session-Id` 定位会话。
 - `/ws` 支持同一连接多轮。文本增量使用 `delta`，工具事件使用 `tool_call` 和 `tool_result`。成功时 `final.text` 是校正后的完整正文，失败时返回一条 `error`。连接断开会取消该连接的当前轮次。
 - 排队期限由 `DSH_ACP_QUEUE_TIMEOUT_MS` 设置，默认 60 秒。执行期限由 `DSH_ACP_PROMPT_TIMEOUT_MS` 设置，默认 10 分钟。取消通知发出 5 秒后仍无回复时，runtime 尝试关闭对应 ACP 会话。关闭 RPC 使用 `DSH_ACP_REQUEST_TIMEOUT_MS`。无法确认关闭时隔离该会话，直到显式关闭成功或 ACP 进程更换。
 - 每轮待拉取的 ACP 事件缓冲最多 1024 条、4 MiB。等待中的消费者可直接接收大事件。持续积压达到上限时取消该轮。
@@ -32,7 +32,7 @@ AGENT_SERVER_PORT=18092 node adapter/dist/main.js
 
 仓库根目录的 AgentArts 托管 Dockerfile 默认设置 `AGENTARTS_PROTOCOL_AUTH_MODE=trusted_gateway`。直接运行该镜像进行本地调用时，设置 `AGENTARTS_PROTOCOL_AUTH_MODE=bearer_token` 和 `AGENTARTS_PROTOCOL_TOKEN`。
 
-Managed Chat 的 SDK `0.0.11` 在执行认证回调前仍要求容器请求携带 `Authorization`。支持省略原始头由 [SDK #35](https://github.com/huaweicloud/agentarts-sdk-js/issues/35) 跟踪。A2A 和 AG-UI 在 `trusted_gateway` 模式下可以接收网关省略原始 `Authorization` 的请求。
+当前 Adapter 的 Managed Chat 路由要求网关转发原始 `Authorization` 头。A2A 和 AG-UI 在 `trusted_gateway` 模式下可以接收网关省略原始 `Authorization` 的请求。
 
 ### 携带 Agent Identity 凭证
 
@@ -56,6 +56,27 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
     body: JSON.stringify({ query: '你好' }),
 })
 ```
+
+### Playground 调试
+
+Adapter 使用 Managed Chat 协议包 `0.1.0` 注册 `POST /v1/chat/playground`。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
+
+请求支持 `query`、`system_prompt`、`allowed_tools`、技能的 OBS 签名直链、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
+
+平台或部署管理员通过 `AGENTARTS_PLAYGROUND_RESOURCES` 为每个部署配置可覆盖的模型和工具。值为 JSON 数组，每项填写 `type`、`name`、`endpoint`，MCP 项还需提供 `id`。`type` 可取 `model`、`mcp`、`browser` 或 `code_interpreter`。配置出站身份时填写 `credential_provider_name`，使用模型代理时填写 `use_model_proxy: true`。
+
+```json
+[
+  {"type":"model","name":"debug-model","endpoint":"https://model.example/v1","credential_provider_name":"debug-model-key"},
+  {"type":"code_interpreter","name":"debug-sandbox","endpoint":"https://sandbox.example"}
+]
+```
+
+Adapter 在使用 WAT 换取密钥前，校验请求资源与部署配置的类型、名称、端点和凭证提供商是否匹配。模型端点按最终模型路由比较，MCP 同时校验网关 ID。匹配失败返回 `403`。网关转发和直连使用同一校验流程。使用出站身份的资源通过该次请求的 WAT 获取密钥。
+
+Playground 的工具白名单受部署白名单约束，可以用 `skill` 允许运行时按需加载配置的技能。同一轮的代码解释器调用共享一个会话，轮次正常结束或取消后由 Adapter 释放。
+
+收到 `chat.ask_user_question` 后，使用同一会话头向 `POST /v1/chat/completions` 提交回答。取消、暂停和继续使用 `POST /v1/chat/interrupt`。
 
 ## A2A 与 AG-UI
 
@@ -89,7 +110,7 @@ Adapter 直接按 DSH ID 查询存档，不再读写旧版随机 ACP ID 的本�
 
 ### 通过 DSH profile 独立加载协议插件
 
-`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.11` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
+`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.12` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
 
 ```sh
 # 使用同一个 DSH_HOME，并按上文设置适用的鉴权模式。

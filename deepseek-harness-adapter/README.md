@@ -31,7 +31,7 @@ deepseek-harness-adapter/
 
 ## 开发与验证
 
-AgentArts SDK 和 Managed Chat、A2A、AG-UI 协议包统一使用 npm 发布版本 `0.0.11`。
+AgentArts SDK、A2A 和 AG-UI 协议包使用 npm 发布版本 `0.0.12`。Managed Chat 协议包使用 `0.1.0`。
 
 托管入口在同一端口提供 `/ping`、Managed Chat、A2A 和 AG-UI。预览环境使用
 `AGENTARTS_PROTOCOL_TOKEN` 配置 Bearer 凭据。A2A 通过网关部署时，将

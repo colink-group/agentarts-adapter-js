@@ -8,7 +8,7 @@ import { stringify } from 'yaml';
 
 import { MODEL_API_KEY_ENV } from '@agentarts/harness-dsh-shared';
 
-import type { AdapterConfig, ExpectedPluginRow, UnknownRecord } from './types.js';
+import type { AdapterConfig, ExpectedPluginRow, ModelSettings, UnknownRecord } from './types.js';
 
 /** Profile files rendered before DSH starts. */
 export interface RenderedProfile {
@@ -22,21 +22,21 @@ function yamlRows(rows: readonly UnknownRecord[]): string {
 }
 
 /** Route the model through dsh-llm-pi-ai's generic provider, keyed by config.model.provider. */
-function modelProviderRows(config: AdapterConfig): UnknownRecord[] {
+export function modelProviderRows(model: ModelSettings): UnknownRecord[] {
   return [
     {
       id: 'llm-pi-ai',
       name: '@deepseek-ai/dsh-llm-pi-ai',
       config: {
         providers: {
-          [config.model.provider]: {
+          [model.provider]: {
             apiKeyEnv: MODEL_API_KEY_ENV,
-            api: config.model.protocol,
-            ...(config.model.baseUrl === undefined ? {} : { baseURL: config.model.baseUrl }),
+            api: model.protocol,
+            ...(model.baseUrl === undefined ? {} : { baseURL: model.baseUrl }),
             models: [{
-              id: config.model.name,
-              name: config.model.name,
-              ...(config.model.inputModalities ? { input: config.model.inputModalities } : {}),
+              id: model.name,
+              name: model.name,
+              ...(model.inputModalities ? { input: model.inputModalities } : {}),
             }],
           },
         },
@@ -87,7 +87,7 @@ export function renderPatch(
     skillRows.push({ id: 'skill-filesystem', config: configValue });
     expected.push({ id: 'skill-filesystem', config: configValue });
   }
-  const modelRows = modelProviderRows(config);
+  const modelRows = modelProviderRows(config.model);
   if (performance.includes('tools')) {
     modelRows.push({ id: 'acp', config: { provider: config.model.provider, model: config.model.name } });
   }

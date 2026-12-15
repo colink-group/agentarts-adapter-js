@@ -31,7 +31,7 @@
     "esbuild": "0.28.2"
   },
   "dependencies": {
-    "@huaweicloud/agentarts-sdk": "0.0.8",
+    "@huaweicloud/agentarts-sdk": "0.0.12",
     "undici": "7.30.3"
   },
   "engines": {

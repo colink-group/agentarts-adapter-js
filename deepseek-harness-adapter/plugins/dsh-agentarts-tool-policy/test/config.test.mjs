@@ -88,3 +88,25 @@ test('env empty array and row allow [] both permit everything', () => {
   const r = withEnv('[]', () => resolveAllowList({ allow: [] }))
   assert.deepEqual(r, { specified: false, wildcard: false, tools: [], unknown: [] })
 })
+
+test('Playground checks both explicit allow lists with the same capability names', () => {
+  const cases = [
+    { deployment: ['browser', 'code_interpreter', 'read_file'], request: ['browser', 'code_interpreter', 'read_file'],
+      tools: ['agentarts_browser', 'agentarts_code_interpreter', 'read'] },
+    { deployment: ['browser', 'read_file'], request: ['browser', 'code_interpreter'], tools: ['agentarts_browser'] },
+    { deployment: ['browser', 'code_interpreter'], request: ['*'], tools: ['agentarts_browser', 'agentarts_code_interpreter'] },
+    { deployment: ['*'], request: ['code_interpreter'], tools: ['agentarts_code_interpreter'] },
+    { deployment: ['*'], request: [], tools: [] },
+  ]
+  for (const { deployment, request, tools } of cases) {
+    const previous = process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS
+    try {
+      process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS = JSON.stringify(request)
+      const result = withEnv(JSON.stringify(deployment), () => resolveAllowList({}))
+      assert.deepEqual(result, { specified: true, wildcard: false, tools, unknown: [] })
+    } finally {
+      if (previous === undefined) delete process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS
+      else process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS = previous
+    }
+  }
+})

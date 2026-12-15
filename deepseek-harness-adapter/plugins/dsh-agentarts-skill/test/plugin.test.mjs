@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zipSync } from 'fflate'
 
 import { apply, inject, name as pluginName } from '../index.js'
+import { preparePlaygroundSkills } from '../src/playground.js'
 
 function context(registrations = [], logs = []) {
   return {
@@ -89,4 +90,22 @@ test('legacy preparation logs the failed skill name and reason', async (t) => {
   }, { fetchImpl: async () => new Response('missing', { status: 500 }) })
   assert.ok(logs.some(line => line.includes('skill json-processor: download failed: HTTP 500')))
   assert.ok(logs.some(line => line.includes('failed to load skill(s): json-processor')))
+})
+
+test('Playground loads the archive manifest and omits its signed download URL from errors', async (t) => {
+  const root = tempDir(t)
+  const mountDir = join(root, 'skills')
+  const obs_url = 'https://obs.example/skill.zip?Signature=private-test-signature'
+  const skills = [{ name: 'test-skill', description: 'Caller hint', obs_url }]
+  const markdown = '---\nname: test-skill\ndescription: Description from package\n---\n'
+  const archive = zipSync({ 'package/SKILL.md': Buffer.from(markdown) })
+  await preparePlaygroundSkills(skills, mountDir, { fetchImpl: async (url, options) => {
+    assert.equal(url, obs_url)
+    assert.equal(options.redirect, 'error')
+    return new Response(archive)
+  } })
+  assert.equal(readFileSync(join(mountDir, 'test-skill', 'SKILL.md'), 'utf8'), markdown)
+  await assert.rejects(preparePlaygroundSkills(skills, mountDir, { fetchImpl: async () => {
+    throw new Error(obs_url)
+  } }), { message: 'Could not prepare Playground skill "test-skill"' })
 })

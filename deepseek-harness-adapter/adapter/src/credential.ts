@@ -94,9 +94,16 @@ function mcpProviderName(mcp: AdapterConfig['mcps'][number]): string | undefined
   return Object.keys(mcp.headers).length === 0 ? mcp.credentialProviderName : undefined;
 }
 
-export function needsDeploymentCredentials(config: AdapterConfig): boolean {
-  return modelProviderName(config) !== undefined || memoryProviderName(config) !== undefined ||
-    config.mcps.some(mcp => mcpProviderName(mcp) !== undefined);
+export interface DeploymentCredentialSelection {
+  model: boolean;
+  mcp: boolean;
+}
+
+const allDeploymentCredentials: DeploymentCredentialSelection = { model: true, mcp: true };
+
+export function needsDeploymentCredentials(config: AdapterConfig, selection = allDeploymentCredentials): boolean {
+  return (selection.model && modelProviderName(config) !== undefined) || memoryProviderName(config) !== undefined ||
+    (selection.mcp && config.mcps.some(mcp => mcpProviderName(mcp) !== undefined));
 }
 
 /** Let a caller stop waiting even when the SDK operation has no AbortSignal support. */
@@ -120,13 +127,14 @@ export async function resolveCredentials(
   provider: CredentialProvider,
   workloadAccessToken: string,
   signal: AbortSignal,
+  selection = allDeploymentCredentials,
 ): Promise<ResolvedCredentials> {
   const resolveApiKey = (providerName: string) => {
     signal.throwIfAborted();
     return provider.resolveApiKey(providerName, workloadAccessToken, signal);
   };
   let modelApiKey = config.model.apiKey;
-  const modelProvider = modelProviderName(config);
+  const modelProvider = selection.model ? modelProviderName(config) : undefined;
   if (modelProvider !== undefined) {
     modelApiKey = await resolveApiKey(modelProvider);
   }
@@ -138,7 +146,7 @@ export async function resolveCredentials(
   }
 
   const mcpHeaders: Record<string, Readonly<Record<string, string>>> = {};
-  for (const mcp of config.mcps) {
+  for (const mcp of selection.mcp ? config.mcps : []) {
     const headers = { ...mcp.headers };
     const mcpProvider = mcpProviderName(mcp);
     if (mcpProvider !== undefined) {

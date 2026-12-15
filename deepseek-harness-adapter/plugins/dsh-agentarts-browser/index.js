@@ -64,10 +64,15 @@ export function apply(ctx, rawConfig = {}) {
     },
   });
 
-  const tools = [
-    buildBrowserTool({ manager, settings, ctx }),
-    buildAdminTool({ manager, settings }),
-  ];
+  const browser = buildBrowserTool({ manager, settings, ctx });
+  const tools = process.env.DSH_AGENTARTS_BROWSER_PLAYGROUND === 'true'
+    ? [{ ...browser, async execute(args, exec) {
+      if (args.browser !== undefined && args.browser !== settings.browserName) {
+        throw new Error('This Playground turn uses the configured browser resource');
+      }
+      return browser.execute(args, exec);
+    } }]
+    : [browser, buildAdminTool({ manager, settings })];
 
   /**
    * Register both tools and the idle sweeper, and release every cloud sandbox

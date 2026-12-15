@@ -174,35 +174,44 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
         }
     }
 
+    async function startTurn(query: string, ctx: ManagedChatContext, launch: () => Promise<TurnHandle>) {
+        const key = keyFor(ctx)
+        if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
+        active.set(key, null)
+        let turn: TurnHandle | undefined
+        try {
+            turn = await launch()
+            const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
+                startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
+            await record(key, ctx, state, { role: 'user', content: query })
+            active.set(key, state)
+            state.executionDone = turn.result.then(async result => {
+                if (result.ok) await record(key, ctx, state, { role: 'assistant', event_type: 'chat.final',
+                    content: result.output.slice(0, 1048576), reasoning_content: result.thought.slice(0, 1048576) }, true)
+                else if (state.termination && result.stopReason === 'cancelled' && (await state.termination.decision).ok) {
+                    await record(key, ctx, state, { role: 'assistant', event_type: 'chat.interrupt_result' }, true)
+                }
+                else await record(key, ctx, state, { role: 'assistant', event_type: 'chat.error', error: 'DSH execution did not complete' }, true)
+            }).finally(() => { if (active.get(key) === state) active.delete(key) })
+            return { executionDone: state.executionDone, events: events(key, state, ctx, true) }
+        } catch (error) {
+            turn?.cancel()
+            await turn?.result.catch(() => {})
+            active.delete(key)
+            protocolError(error)
+        }
+    }
+
     return mountManagedChatHttp(app, {
         authenticate,
-        async startChat(body, ctx) {
-            const key = keyFor(ctx)
-            if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
-            active.set(key, null)
-            let turn: TurnHandle | undefined
-            try {
-                turn = await runner.runManagedTurn({ principal: ctx.principal, sessionId: ctx.sessionId,
-                    requestId: ctx.requestId, query: body.query, cwd: body.project_dir || undefined, skills: body.skills }, ctx.signal)
-                const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
-                    startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
-                await record(key, ctx, state, { role: 'user', content: body.query })
-                active.set(key, state)
-                state.executionDone = turn.result.then(async result => {
-                    if (result.ok) await record(key, ctx, state, { role: 'assistant', event_type: 'chat.final',
-                        content: result.output.slice(0, 1048576), reasoning_content: result.thought.slice(0, 1048576) }, true)
-                    else if (state.termination && result.stopReason === 'cancelled' && (await state.termination.decision).ok) {
-                        await record(key, ctx, state, { role: 'assistant', event_type: 'chat.interrupt_result' }, true)
-                    }
-                    else await record(key, ctx, state, { role: 'assistant', event_type: 'chat.error', error: 'DSH execution did not complete' }, true)
-                }).finally(() => { if (active.get(key) === state) active.delete(key) })
-                return { executionDone: state.executionDone, events: events(key, state, ctx, true) }
-            } catch (error) {
-                turn?.cancel()
-                await turn?.result.catch(() => {})
-                active.delete(key)
-                protocolError(error)
-            }
+        startChat(body, ctx) {
+            return startTurn(body.query, ctx, () => runner.runManagedTurn({
+                principal: ctx.principal, sessionId: ctx.sessionId, requestId: ctx.requestId,
+                query: body.query, cwd: body.project_dir || undefined, skills: body.skills,
+            }, ctx.signal))
+        },
+        startPlayground(body, ctx) {
+            return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal))
         },
         async answerQuestion(body, ctx) {
             const key = keyFor(ctx)

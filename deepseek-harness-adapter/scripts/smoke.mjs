@@ -37,7 +37,7 @@ const gateway = createHttpServer((incoming, outgoing) => {
     if (trustedGateway && path !== '/ping') {
         if (headers.authorization !== 'Bearer ' + token) return outgoing.writeHead(401).end()
         // Exercise protocols without the original credential after the gateway authenticates the caller.
-        // Managed Chat SDK 0.0.11 still requires this header to dispatch its auth callback.
+        // Managed Chat requires this header with the current adapter configuration.
         if (!path.startsWith('/v1/chat/')) delete headers.authorization
     }
     const upstream = request(base + path, { method: incoming.method, headers }, response => {

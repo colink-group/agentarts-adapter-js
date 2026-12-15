@@ -15,7 +15,8 @@ import { dirname, join } from 'node:path'
 import { parseSkillRefs } from './config.js'
 import { fixFrontmatter, validateFrontmatter } from './frontmatter.js'
 import { obsObjectKey, resolveObsCredentials, createObsClient, AK_ENV, SK_ENV } from './obs.js'
-import { assertSafeEntry, readZipEntries, MAX_TOTAL_BYTES } from './zip.js'
+import { extractZip } from './zip.js'
+export { extractZip } from './zip.js'
 
 /** Identity marker written beside SKILL.md. Keep the legacy filename to reuse existing caches. */
 export const SKILL_CACHE_FILE = '.dsh-skill-obs.json'
@@ -88,40 +89,6 @@ function publishSkill(stagedDir, targetDir, ref, forceRefresh) {
   } finally {
     if (!preserveBackup) rmSync(backup, { recursive: true, force: true })
   }
-}
-
-/**
- * Extract one downloaded zip into a mount directory.
- *
- * Layout A ("<name>/SKILL.md") extracts into the mount root; layout B
- * ("SKILL.md" at zip root) extracts into mount/<skillName>. Callers use a
- * staging mount and publish the returned directory after validation.
- *
- * @param {Buffer} bytes - raw zip bytes
- * @param {{name: string}} ref - skill reference
- * @param {string} mountDir - extraction root
- * @returns {string} directory that now contains SKILL.md
- */
-export function extractZip(bytes, ref, mountDir) {
-  const entries = readZipEntries(bytes)
-  const skillMd = entries.map((entry) => entry.path).find((path) => path === 'SKILL.md' || path.endsWith('/SKILL.md'))
-  if (skillMd === undefined) throw new Error('zip contains no SKILL.md')
-  const prefix = skillMd.slice(0, skillMd.length - 'SKILL.md'.length)
-  const targetRoot = prefix === '' ? ref.name : prefix.replace(/\/$/, '')
-  if (targetRoot.includes('..') || targetRoot.startsWith('/')) throw new Error('unsafe skill root in zip')
-  let total = 0
-  for (const entry of entries) {
-    if (prefix !== '' && !entry.path.startsWith(prefix)) continue
-    const rel = prefix === '' ? entry.path : entry.path.slice(prefix.length)
-    if (rel === '') continue
-    assertSafeEntry(rel, entry.data.byteLength)
-    total += entry.data.byteLength
-    if (total > MAX_TOTAL_BYTES) throw new Error('zip expands beyond size limit')
-    const dest = join(mountDir, targetRoot, rel)
-    mkdirSync(dirname(dest), { recursive: true })
-    writeFileSync(dest, entry.data)
-  }
-  return join(mountDir, targetRoot)
 }
 
 function throwIfAborted(signal) {

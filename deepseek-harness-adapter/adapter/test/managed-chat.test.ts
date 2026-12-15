@@ -127,6 +127,31 @@ it('streams the committed long answer when the DSH preview differs, and records 
     expect(history.find(frame => frame.data.message?.event_type === 'chat.final')?.data.message.content).toBe(output)
 })
 
+it('runs the SDK Playground route and resumes approval through completions', async () => {
+    const first = await frames(await request('playground', {
+        body: { query: 'permission', system_prompt: 'Playground only', skills: [], tools: { mcp_config: [] } },
+    }))
+    const question = first.at(-1)!
+    expect(question.event).toBe('chat.ask_user_question')
+    const response = await request('completions', { body: {
+        request_id: question.data.request_id, source: 'permission_interrupt', status: 'answered',
+        answers: [{ selected_options: ['Allow once'] }],
+    } })
+    const resumed = await frames(response)
+    expect(resumed.at(-1)).toMatchObject({ event: 'chat.final', data: { request_id: first[0].data.request_id } })
+    expect(resumed.find(frame => frame.event === 'chat.delta')?.data.content).toBe('allow-once')
+    const normal = await frames(await request('completions', { body: { query: 'ordinary follow-up' } }))
+    expect(normal.find(frame => frame.event === 'chat.delta')?.data.content).toBe('Hello')
+})
+
+it('rejects resource overrides on direct Playground HTTP without a deployment binding', async () => {
+    const response = await request('playground', { body: {
+        query: 'hello', model_config: { name: 'unconfigured', base_url: 'https://model.example/v1', use_model_proxy: false },
+    } })
+    expect(response.status).toBe(403)
+    await response.text()
+})
+
 it('fills a gap in the committed stream from the final turn result', async () => {
     const turn = mockTurn()
     turn.events.push({ type: 'text_delta', channel: 'message', delta: 'First ', offset: 0, messageId: 'm1', token: false })

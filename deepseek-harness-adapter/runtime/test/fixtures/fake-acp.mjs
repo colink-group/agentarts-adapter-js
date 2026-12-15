@@ -100,7 +100,23 @@ lines.on('line', (line) => {
     if (message.method === 'session/new') {
         sessionId = `fake-${++attempt}`
         workspace = message.params?.cwd ?? workspace
-        reply({ sessionId, configOptions: [] })
+        let configOptions = []
+        if (process.env.FAKE_ACP_PLAYGROUND_SNAPSHOT) {
+            const rows = process.argv.slice(2).filter(value => value.endsWith('playground.patch.yml'))
+            const sandbox = process.env.AGENTRUN_DIR
+            writeFileSync(process.env.FAKE_ACP_PLAYGROUND_SNAPSHOT, JSON.stringify({
+                sandbox,
+                patch: rows.map(file => readFileSync(file, 'utf8')).join('\n'),
+                allowedTools: process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS,
+                browser: process.env.DSH_AGENTARTS_BROWSER_NAME,
+                interpreter: process.env.AGENTARTS_PLAYGROUND_INTERPRETER !== undefined,
+                mcp: (message.params.mcpServers ?? []).map(({ name, url, headers }) =>
+                    ({ name, url, authenticated: headers?.some(header => header.name === 'Authorization') ?? false })),
+            }))
+            configOptions = [{ id: 'model', type: 'select',
+                options: [{ value: '["agentarts-model","debug-model"]', name: 'Debug model' }] }]
+        }
+        reply({ sessionId, configOptions })
         return
     }
     if (message.method === 'session/list') {
@@ -129,6 +145,17 @@ lines.on('line', (line) => {
     }
     if (message.method === 'session/prompt') {
         sessionId = message.params.sessionId
+        if (process.env.FAKE_ACP_INTERPRETER_SESSION_ID) {
+            const { sessionFile } = JSON.parse(process.env.AGENTARTS_PLAYGROUND_INTERPRETER)
+            writeFileSync(sessionFile, process.env.FAKE_ACP_INTERPRETER_SESSION_ID)
+        }
+        if (process.env.FAKE_ACP_PLAYGROUND_SNAPSHOT && message.params.prompt[0]?.text === 'check prompt') {
+            const source = join(process.env.DSH_SYSTEM_PROMPT_DIR, `${sessionId}.json`)
+            const { text } = JSON.parse(readFileSync(source, 'utf8'))
+            update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+            reply({ stopReason: 'end_turn' })
+            return
+        }
         if (message.params.prompt[0]?.text === 'permission') {
             const id = 'permission-' + message.id
             pending.set(sessionId, reply)
