@@ -1,5 +1,5 @@
 /**
- * The AgentArts knowledge base control-plane client.
+ * The AgentArts knowledge base data-plane client.
  *
  * Wire format:
  *
@@ -23,7 +23,7 @@ import { IamAuthError } from './iam-auth.js'
  * | --- | --- |
  * | `auth` | no signing credentials are available, or the SDK cannot be loaded |
  * | `timeout` | the call exceeded its deadline |
- * | `http` | the control plane answered with a status other than 2xx |
+ * | `http` | the data plane answered with a status other than 2xx |
  * | `network` | the request could not be completed |
  * | `protocol` | a 2xx answer that is not a search response |
  *
@@ -136,6 +136,40 @@ function refusedRedirect(error) {
 }
 
 /**
+ * Describe a failed `fetch` together with the causes it carries.
+ *
+ * `fetch` rejects with `TypeError: fetch failed` and puts the OS-level failure
+ * in `error.cause` (`ENOTFOUND`, `ECONNREFUSED`, certificate errors), so the
+ * cause chain is the only part that names why the request could not complete.
+ * A cause's code is appended only when its own message omits it.
+ *
+ * @param {unknown} error - the rejection from `fetch`
+ * @returns {string} the outermost message followed by each cause, oldest cause last
+ */
+function networkDetail(error) {
+  /** @type {string[]} */
+  const parts = []
+  let current = error
+  // The chain is short in practice; the cap and the identity check bound a
+  // malformed or self-referencing chain.
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === undefined) break
+    if (!(current instanceof Error)) {
+      parts.push(String(current))
+      break
+    }
+    const { code, cause } = /** @type {{code?: unknown, cause?: unknown}} */ (current)
+    const codeText = typeof code === 'string' && code !== '' && !current.message.includes(code)
+      ? ` [${code}]`
+      : ''
+    parts.push(`${current.message}${codeText}`)
+    if (cause === current) break
+    current = cause
+  }
+  return parts.join(' — ')
+}
+
+/**
  * Normalize one search hit into the tool's canonical output shape.
  *
  * `doc_id`, `chunk_id`, `title`, `chunk_text` and `score` are present on every
@@ -241,8 +275,8 @@ export class KnowledgeBaseGateway {
       headers = await untilAborted(this.#auth.authorize({
         method,
         url,
+        region: this.#knowledgeBase.region,
         headers: { 'content-type': 'application/json' },
-        body,
       }, signal), signal)
     } catch (error) {
       const aborted = abortFailure(signal, timeout, options.label, timeoutMs)
@@ -253,7 +287,7 @@ export class KnowledgeBaseGateway {
 
     let response
     try {
-      // The endpoint addresses the control plane directly; a redirect would
+      // The endpoint addresses the data plane directly; a redirect would
       // forward the signed request to another host.
       response = await fetch(url, { method, headers, body, signal, redirect: 'error' })
     } catch (error) {
@@ -262,7 +296,7 @@ export class KnowledgeBaseGateway {
       if (refusedRedirect(error)) {
         throw new GatewayError('http', `${options.label} failed: unexpected redirect`)
       }
-      throw new GatewayError('network', `${options.label} failed: ${error instanceof Error ? error.message : String(error)}`)
+      throw new GatewayError('network', `${options.label} failed: ${networkDetail(error)}`)
     }
 
     if (!response.ok) {
