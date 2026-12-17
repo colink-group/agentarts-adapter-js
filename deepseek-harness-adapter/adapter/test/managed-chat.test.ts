@@ -1,3 +1,4 @@
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
@@ -5,12 +6,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, type RuntimeEvent, type TurnHandle, type TurnResult } from '@agentarts/harness-dsh-runtime'
+import { CredentialProviderChain } from '@huaweicloud/agentarts-sdk/sdk/utils/metadata'
+import { SignJWT } from 'jose'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AsyncQueue } from '../../runtime/src/async-queue.js'
 import { DshRunner } from '../src/dsh.js'
 import { prepareHostedHarness } from '../src/hosted.js'
+import { loadPlaygroundGateway, PLAYGROUND_AUTHORIZATION_HEADER } from '../src/playground-gateway.js'
 
 const token = 'managed-chat-regression-token-with-32-bytes'
+const gatewayAudience = 'playground-test-runtime'
+const gateway = generateKeyPairSync('ed25519')
 const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
 let directory: string
 let hosted: ReturnType<typeof prepareHostedHarness>
@@ -21,10 +27,15 @@ beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'managed-chat-test-'))
     vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', token)
     vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', directory)
-    runner = new DshRunner(loadConfig({
+    const config = loadConfig({
         AGENTRUN_DIR: directory, DSH_AGENT_CWD: directory,
         DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: `"${fakeAcp}"`,
-    }))
+    })
+    config.acpEnv.FAKE_ACP_PLAYGROUND_SNAPSHOT = join(directory, 'snapshot.json')
+    runner = new DshRunner({ ...config, verifyPlaygroundGateway: loadPlaygroundGateway({
+        AGENTARTS_PLAYGROUND_GATEWAY_PUBLIC_KEY: gateway.publicKey.export({ format: 'pem', type: 'spki' }).toString(),
+        AGENTARTS_PLAYGROUND_GATEWAY_AUDIENCE: gatewayAudience,
+    }) })
     vi.spyOn(runner, 'start').mockResolvedValue()
     hosted = prepareHostedHarness(runner, { host: '127.0.0.1', port: 0, maxConcurrency: 1 })
     const server = hosted.listen()
@@ -39,13 +50,25 @@ afterEach(async () => {
     }
 })
 
-function request(route: string, { body, session = 'chat-test' }: { body?: object; session?: string } = {}) {
+function request(route: string, { body, session = 'chat-test', headers = {}, signal = AbortSignal.timeout(8000) }:
+    { body?: object; session?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) {
     return fetch(`${base}/${route}`, {
         method: body ? 'POST' : 'GET',
-        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': session },
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': session,
+            ...headers },
         body: body && JSON.stringify(body),
-        signal: AbortSignal.timeout(8000),
+        signal,
     })
+}
+
+async function signGatewayRequest(canonicalBody: object, claims: Record<string, unknown> = {}) {
+    const now = Math.floor(Date.now() / 1000)
+    return new SignJWT({
+        iss: 'agentarts-gateway', aud: gatewayAudience, iat: now, exp: now + 30, jti: randomUUID(),
+        session_id: 'chat-test', user_id: null, wat_sha256: null,
+        body_sha256: createHash('sha256').update(JSON.stringify(canonicalBody)).digest('base64url'),
+        ...claims,
+    }).setProtectedHeader({ alg: 'Ed25519', typ: 'agentarts-playground+jwt' }).sign(gateway.privateKey)
 }
 
 async function frames(response: Response) {
@@ -144,12 +167,88 @@ it('runs the SDK Playground route and resumes approval through completions', asy
     expect(normal.find(frame => frame.event === 'chat.delta')?.data.content).toBe('Hello')
 })
 
-it('rejects resource overrides on direct Playground HTTP without a deployment binding', async () => {
+it('rejects direct Playground resource overrides without a gateway assertion', async () => {
     const response = await request('playground', { body: {
         query: 'hello', model_config: { name: 'unconfigured', base_url: 'https://model.example/v1', use_model_proxy: false },
     } })
     expect(response.status).toBe(403)
-    await response.text()
+    expect(await response.json()).toMatchObject({ error_code: 'playground_gateway_authorization_required' })
+})
+
+it('uses the forwarded gateway assertion only for the signed resource request', async () => {
+    const modelConfig = { base_url: 'https://model.example/v1', name: 'debug-model', use_model_proxy: false }
+    const body = { query: 'hello', model_config: modelConfig }
+    const canonical = { model_config: modelConfig, query: body.query }
+    const auth = await signGatewayRequest(canonical)
+    const headers = { [PLAYGROUND_AUTHORIZATION_HEADER]: auth }
+    const attempts = [
+        { body: { ...body, model_config: { ...modelConfig, base_url: 'https://other.example/v1' } }, headers },
+        { body: { ...body, model_config: { ...modelConfig, credential_provider_name: 'different-provider' } }, headers },
+        { body, headers, session: 'another-session' },
+        { body, headers: { ...headers, 'x-hw-agentgateway-workload-access-token': 'different-WAT' } },
+        { body, headers: { [PLAYGROUND_AUTHORIZATION_HEADER]: await signGatewayRequest(canonical, { aud: 'other-runtime' }) } },
+        { body, headers: { [PLAYGROUND_AUTHORIZATION_HEADER]: await signGatewayRequest(canonical, {
+            iat: 100, exp: 130,
+        }) } },
+    ]
+    for (const input of attempts) {
+        const response = await request('playground', input)
+        expect(response.status).toBe(403)
+        expect(await response.json()).toMatchObject({ error_code: 'playground_gateway_authorization_invalid' })
+    }
+    const accepted = await frames(await request('playground', { body, headers }))
+    expect(accepted.some(frame => frame.event === 'chat.final')).toBe(true)
+    const replay = await request('playground', { body, headers })
+    expect(replay.status).toBe(403)
+    await replay.text()
+})
+
+it('releases the Playground session on disconnect while OBS credentials are still pending', async () => {
+    const obs_url = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/skill.zip'
+    const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url } }] }
+    const headers = { [PLAYGROUND_AUTHORIZATION_HEADER]: await signGatewayRequest(body) }
+    const credentials = Promise.withResolvers<never>()
+    const lookup = vi.spyOn(CredentialProviderChain.prototype, 'getCredentials').mockReturnValue(credentials.promise)
+    const start = vi.spyOn(runner, 'runPlayground')
+    const controller = new AbortController()
+    try {
+        const pending = request('playground', { body, headers, signal: controller.signal })
+        await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce(), { timeout: 3000 })
+        controller.abort()
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        await vi.waitFor(() => expect(start.mock.settledResults[0]?.type).toBe('rejected'))
+
+        const retry = await frames(await request('playground', { body: { query: 'hello' } }))
+        expect(retry.at(-1)?.event).toBe('chat.final')
+    } finally {
+        credentials.reject(new Error('late credential failure'))
+        lookup.mockRestore()
+    }
+})
+
+it('reports an authorized skill download failure before starting SSE without leaking the signed URL', async () => {
+    const url = 'https://obs.example/skill.zip?Signature=private-test-signature'
+    const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url: url } }] }
+    const assertion = await signGatewayRequest(body)
+    const originalFetch = globalThis.fetch
+    const download = vi.fn(async () => new Response(url, { status: 404 }))
+    vi.stubGlobal('fetch', (target: string, options?: RequestInit) =>
+        target === url ? download() : originalFetch(target, options))
+    try {
+        const response = await request('playground', {
+            body, headers: { [PLAYGROUND_AUTHORIZATION_HEADER]: assertion },
+        })
+        expect(download).toHaveBeenCalledOnce()
+        expect(response.status).toBe(502)
+        const result = await response.text()
+        expect(JSON.parse(result)).toMatchObject({
+            error_code: 'playground_skill_not_found', error_msg: 'Playground skill object was not found',
+        })
+        expect(result).not.toContain('private-test-signature')
+        expect(result).not.toContain('chat.delta')
+    } finally {
+        vi.unstubAllGlobals()
+    }
 })
 
 it('fills a gap in the committed stream from the final turn result', async () => {

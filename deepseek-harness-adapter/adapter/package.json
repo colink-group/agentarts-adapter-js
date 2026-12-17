@@ -15,9 +15,11 @@
         "@agentarts/dsh-agentarts-agui": "workspace:*",
         "@agentarts/harness-dsh-runtime": "workspace:*",
         "@agentarts/harness-dsh-shared": "workspace:*",
-        "@huaweicloud/agentarts-protocol-managed-chat": "0.1.0",
-        "@huaweicloud/agentarts-sdk": "0.0.12",
+        "@huaweicloud/agentarts-protocol-managed-chat": "0.1.1",
+        "@huaweicloud/agentarts-sdk": "0.0.13",
+        "esdk-obs-nodejs": "^3.26.10",
         "fflate": "^0.8.2",
+        "jose": "6.2.18",
         "yaml": "^2.9.1"
     },
     "devDependencies": {

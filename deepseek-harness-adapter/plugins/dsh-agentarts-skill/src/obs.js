@@ -10,11 +10,23 @@
  */
 
 import ObsClient from 'esdk-obs-nodejs'
+import { waitWithAbort } from './abort.js'
 
 export const AK_ENV = 'HUAWEICLOUD_SDK_AK'
 export const SK_ENV = 'HUAWEICLOUD_SDK_SK'
 export const STS_ENV = 'HUAWEICLOUD_SDK_SECURITY_TOKEN'
 export const OBS_ENDPOINT_ENV = 'OBS_ENDPOINT'
+
+const OBS_BUCKET_HOST = /^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\.(obs(?:\.dualstack)?\.[a-z]+(?:-[a-z0-9]+)+(?:\.beta)?\.myhuaweicloud\.(?:com|eu))$/
+const URL_SIGNATURE = /^(?:signature|x-(?:obs|amz)-signature)$/i
+const SIGNING_PARAMETER = /^(?:accesskeyid|awsaccesskeyid|expires|security-?token|signature|x-(?:obs|amz)-(?:algorithm|credential|date|expires|security-token|signature|signedheaders))$/i
+
+export class PlaygroundSkillError extends Error {
+  constructor(code) {
+    super('Could not prepare a Playground skill')
+    this.code = code
+  }
+}
 
 /** Object key of one skill zip inside the user bucket. */
 export function obsObjectKey(ref) {
@@ -56,4 +68,40 @@ export function createObsClient(credentials, endpoint) {
     security_token: credentials.stsToken,
     server: endpoint,
   })
+}
+
+/** Leave supplied signatures intact and sign unsigned Huawei Cloud OBS object URLs for GET. */
+export async function playgroundObsDownloadUrl(value, { credentialFactory, signal } = {}) {
+  const url = new URL(value)
+  if ([...url.searchParams].some(([name, value]) => URL_SIGNATURE.test(name) && value !== '')) return value
+
+  const host = OBS_BUCKET_HOST.exec(url.hostname)
+  if (!host || url.protocol !== 'https:' || url.port || url.username || url.password ||
+      url.hash || url.pathname === '/') {
+    throw new PlaygroundSkillError('playground_skill_invalid_source')
+  }
+  const [, bucket, endpoint] = host
+  const key = decodeURIComponent(url.pathname.slice(1))
+  const query = Object.fromEntries([...url.searchParams].filter(([name]) => !SIGNING_PARAMETER.test(name)))
+  signal?.throwIfAborted()
+  let credentials
+  try {
+    credentials = await waitWithAbort(resolveObsCredentials(process.env, credentialFactory), signal)
+  } catch {
+    signal?.throwIfAborted()
+    throw new PlaygroundSkillError('playground_skill_credentials_unavailable')
+  }
+  signal?.throwIfAborted()
+  if (!credentials.ak || !credentials.sk) {
+    throw new PlaygroundSkillError('playground_skill_credentials_unavailable')
+  }
+
+  try {
+    const client = createObsClient(credentials, `https://${endpoint}`)
+    return client.createSignedUrlSync({
+      Method: 'GET', Bucket: bucket, Key: key, Expires: 60, QueryParams: query,
+    }).SignedUrl
+  } catch {
+    throw new PlaygroundSkillError('playground_skill_signing_failed')
+  }
 }

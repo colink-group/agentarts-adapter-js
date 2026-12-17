@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 
+import { waitWithAbort } from './abort.js'
 import { prepareOne } from './prepare.js'
 
 const PROVIDER_NAME = 'dsh-agentarts-skill'
@@ -25,29 +26,6 @@ function combineSignals(...signals) {
   const present = signals.filter((signal) => signal !== undefined)
   if (present.length === 0) return undefined
   return present.length === 1 ? present[0] : AbortSignal.any(present)
-}
-
-/** Wait for shared work without letting one caller's abort cancel the shared download. */
-function waitWithAbort(promise, signal) {
-  throwIfAborted(signal)
-  if (signal === undefined) return promise
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener('abort', onAbort)
-      reject(signal.reason ?? new Error('skill lookup aborted'))
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort)
-        resolve(value)
-      },
-      (error) => {
-        signal.removeEventListener('abort', onAbort)
-        reject(error)
-      },
-    )
-  })
 }
 
 function isRecord(value) {

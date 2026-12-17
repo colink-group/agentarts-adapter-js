@@ -31,14 +31,14 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@huaweicloud/agentarts-protocol-agui": "0.0.12"
+    "@huaweicloud/agentarts-protocol-agui": "0.0.13"
   },
   "peerDependencies": {
-    "@huaweicloud/agentarts-sdk": "0.0.12"
+    "@huaweicloud/agentarts-sdk": "0.0.13"
   },
   "devDependencies": {
     "@agentarts/harness-dsh-shared": "workspace:*",
-    "@huaweicloud/agentarts-sdk": "0.0.12",
+    "@huaweicloud/agentarts-sdk": "0.0.13",
     "@types/node": "^24.0.0",
     "typescript": "^5.6.0"
   }

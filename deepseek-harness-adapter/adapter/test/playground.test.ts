@@ -8,19 +8,11 @@ import { expect, it, vi } from 'vitest'
 import { loadHostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
 import { runPlaygroundTurn } from '../src/playground.js'
-import { loadPlaygroundResources } from '../src/playground-resources.js'
 
 const acp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
 const mcpId = '15218c5b-1bdb-48b2-9b96-778febc821d4'
 const model = { type: 'model', name: 'debug-model', endpoint: 'https://proxy.example/inference/v1',
     use_model_proxy: true, credential_provider_name: 'shared' }
-const resources = loadPlaygroundResources({ AGENTARTS_PLAYGROUND_RESOURCES: JSON.stringify([
-    model,
-    { type: 'mcp', id: mcpId, name: 'debug-mcp', endpoint: 'https://mcp.example/mcp', credential_provider_name: 'shared' },
-    { type: 'browser', name: 'debug-browser', endpoint: 'https://browser.example', credential_provider_name: 'shared' },
-    { type: 'code_interpreter', name: 'debug-interpreter', endpoint: 'https://code.example' },
-    { type: 'code_interpreter', name: 'debug-interpreter', endpoint: 'https://code.example', credential_provider_name: 'shared' },
-]) })
 
 const { createInterpreterClient, stopSession } = vi.hoisted(() => ({
     createInterpreterClient: vi.fn(), stopSession: vi.fn(async () => ({})),
@@ -59,7 +51,7 @@ it('starts an isolated ACP turn with the selected resources and cleans up its fi
                     browser: { name: 'debug-browser', endpoint: 'https://browser.example', credential_provider_name: 'shared' },
                     code_interpreter: { name: 'debug-interpreter', endpoint: 'https://code.example' },
                 },
-            }, { defaults: async () => defaults, resources, provider: { resolveApiKey }, requestId: 'debug-turn', signal })
+            }, { defaults: async () => defaults, provider: { resolveApiKey }, requestId: 'debug-turn', signal })
         })
         expect(await turn.result).toMatchObject({ ok: true, output: 'debug prompt' })
         expect(resolveApiKey).toHaveBeenCalledExactlyOnceWith('shared', 'turn-wat', expect.any(AbortSignal))
@@ -85,28 +77,26 @@ it('requires the request WAT before resolving a credential provider', async () =
     await expect(runPlaygroundTurn({
         query: 'debug', model_config: { name: model.name, base_url: model.endpoint,
             use_model_proxy: true, credential_provider_name: 'shared' },
-    }, { defaults: async () => loadConfig({}), resources, provider: { resolveApiKey }, requestId: 'debug-turn',
+    }, { defaults: async () => loadConfig({}), provider: { resolveApiKey }, requestId: 'debug-turn',
         signal: AbortSignal.timeout(2_000) })).rejects.toMatchObject({ statusCode: 401 })
     expect(resolveApiKey).not.toHaveBeenCalled()
 })
 
-it.each([
-    { model_config: { name: model.name, base_url: 'https://other.example/inference/v1',
-        use_model_proxy: true, credential_provider_name: 'shared' } },
-    { model_config: { name: model.name, base_url: model.endpoint,
-        use_model_proxy: true, credential_provider_name: 'other-provider' } },
-    { tools: { mcp_config: [{ id: '28dcc7a9-296a-4a54-a2a6-39be0bd0e044', name: 'debug-mcp',
-        endpoint: 'https://mcp.example/mcp', credential_provider_name: 'shared' }] } },
-    { tools: { browser: { name: 'debug-browser', endpoint: 'https://browser.example' } } },
-    { tools: { code_interpreter: { name: 'debug-interpreter', endpoint: 'https://other.example' } } },
-])('rejects mismatched resource bindings before any credential lookup', async overrides => {
+it('rejects a missing gateway authorization before starting any credential lookup', async () => {
     const resolveApiKey = vi.fn()
     const defaults = vi.fn()
-    await expect(runPlaygroundTurn({ query: 'debug', ...overrides }, {
-        provider: { resolveApiKey }, resources, defaults, requestId: 'debug-turn', signal: AbortSignal.timeout(2_000),
-    })).rejects.toMatchObject({ code: 'playground_resource_not_authorized', statusCode: 403 })
-    expect(defaults).not.toHaveBeenCalled()
-    expect(resolveApiKey).not.toHaveBeenCalled()
+    const runner = new DshRunner({ ...loadConfig({}), preparePlaygroundDefaults: defaults }, { resolveApiKey })
+    try {
+        await expect(runner.runPlayground({ query: 'debug', model_config: {
+            name: model.name, base_url: model.endpoint, credential_provider_name: 'shared',
+        } }, 'debug-turn', AbortSignal.timeout(2_000))).rejects.toMatchObject({
+            code: 'playground_gateway_authorization_required', statusCode: 403,
+        })
+        expect(defaults).not.toHaveBeenCalled()
+        expect(resolveApiKey).not.toHaveBeenCalled()
+    } finally {
+        await runner.dispose()
+    }
 })
 
 it.each([false, true])('skips replaced deployment credentials with or without a WAT (WAT present: %s)', async hasWat => {
@@ -119,14 +109,13 @@ it.each([false, true])('skips replaced deployment credentials with or without a 
         DSH_AGENT_CWD: workspace, AGENTRUN_DIR: workspace, DSH_ACP_COMMAND: process.execPath,
         DSH_ACP_ARGS: JSON.stringify(acp),
         DSH_ACP_CHILD_ENV: JSON.stringify({ FAKE_ACP_PLAYGROUND_SNAPSHOT: join(workspace, 'snapshot.json') }),
-        AGENTARTS_PLAYGROUND_RESOURCES: '[{"type":"model","name":"debug-model","endpoint":"http://127.0.0.1:8123/v1"}]',
         agent_metadata: JSON.stringify({
             model_config: { name: 'default-model', credential_provider_name: 'default-model-provider' },
             mcp_config: [{ id: 'default-mcp', endpoint: 'https://deployed.example/mcp', credential_provider_name: 'mcp-provider' }],
             ...(hasWat ? { memory_config: { id: 'inherited-memory', credential_provider_name: 'memory-provider' } } : {}),
         }),
     }, { resolveApiKey })
-    const runner = new DshRunner(config, { resolveApiKey })
+    const runner = new DshRunner({ ...config, verifyPlaygroundGateway: async () => {} }, { resolveApiKey })
     const signal = AbortSignal.timeout(10_000)
     try {
         await AgentArtsRuntimeContext.runInNewContext(async () => {
@@ -134,7 +123,7 @@ it.each([false, true])('skips replaced deployment credentials with or without a 
             const turn = await runner.runPlayground({
                 query: 'hello', model_config: { name: 'debug-model', base_url: 'http://127.0.0.1:8123/v1' },
                 tools: { mcp_config: [] },
-            }, 'debug-turn', signal)
+            }, 'debug-turn', signal, { sessionId: 'playground-test' })
             expect(await turn.result).toMatchObject({ ok: true })
             expect(resolveApiKey.mock.calls.map(([name]) => name)).toEqual(hasWat ? ['memory-provider'] : [])
 
@@ -165,7 +154,7 @@ it.each(['hello', 'permission'])('stops the interpreter session after a Playgrou
             return runPlaygroundTurn({ query, tools: {
                 code_interpreter: { name: 'debug-interpreter', endpoint: 'https://code.example/',
                     ...(useApiKey ? { credential_provider_name: 'shared' } : {}) },
-            } }, { defaults: async () => defaults, provider: { resolveApiKey }, resources,
+            } }, { defaults: async () => defaults, provider: { resolveApiKey },
                 requestId: 'debug-turn', signal: AbortSignal.timeout(10_000) })
         })
         if (useApiKey) {

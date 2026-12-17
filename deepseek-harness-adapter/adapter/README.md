@@ -59,20 +59,29 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
 
 ### Playground 调试
 
-Adapter 使用 Managed Chat 协议包 `0.1.0` 注册 `POST /v1/chat/playground`。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
+Adapter 使用 Managed Chat 协议包 `0.1.1` 注册 `POST /v1/chat/playground`。SDK 将请求头传给 `startPlayground`，并通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
 
-请求支持 `query`、`system_prompt`、`allowed_tools`、技能的 OBS 签名直链、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
+请求支持 `query`、`system_prompt`、`allowed_tools`、技能的 OBS 下载地址、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
 
-平台或部署管理员通过 `AGENTARTS_PLAYGROUND_RESOURCES` 为每个部署配置可覆盖的模型和工具。值为 JSON 数组，每项填写 `type`、`name`、`endpoint`，MCP 项还需提供 `id`。`type` 可取 `model`、`mcp`、`browser` 或 `code_interpreter`。配置出站身份时填写 `credential_provider_name`，使用模型代理时填写 `use_model_proxy: true`。
+技能的 `skills[].obs.obs_url` 已包含签名时，Adapter 原样下载。未包含签名时，Adapter 在容器内为华为云 OBS 桶域名下的 HTTPS 对象生成短期 GET 签名。容器身份需要该技能包的 OBS 对象读取权限。签名仅用于本次下载。
 
-```json
-[
-  {"type":"model","name":"debug-model","endpoint":"https://model.example/v1","credential_provider_name":"debug-model-key"},
-  {"type":"code_interpreter","name":"debug-sandbox","endpoint":"https://sandbox.example"}
-]
-```
+#### 网关资源授权
 
-Adapter 在使用 WAT 换取密钥前，校验请求资源与部署配置的类型、名称、端点和凭证提供商是否匹配。模型端点按最终模型路由比较，MCP 同时校验网关 ID。匹配失败返回 `403`。网关转发和直连使用同一校验流程。使用出站身份的资源通过该次请求的 WAT 获取密钥。
+提交模型配置、非空 MCP 列表、浏览器、代码解释器或非空技能列表时，网关先校验当前调用身份对每项资源、实际端点和出站身份的权限，再为转发请求签发授权。网关应从入站请求中清除同名授权头，并在受保护的容器转发链路注入 `X-Hw-AgentArts-Playground-Authorization`。Adapter 在下载技能、换取凭据和启动子进程前验签。缺少或无效的授权返回 `403`。使用部署默认资源的请求可以按原协议发起。
+
+部署为 Adapter 提供 `AGENTARTS_PLAYGROUND_GATEWAY_PUBLIC_KEY`（PEM 格式 Ed25519 SPKI 公钥）和 `AGENTARTS_PLAYGROUND_GATEWAY_AUDIENCE`（每个运行时唯一）。网关保管私钥，使用紧凑格式 JWT，受保护头为 `alg: Ed25519`、`typ: agentarts-playground+jwt`。
+
+| Claim | 值 |
+| --- | --- |
+| `iss`、`aud` | `agentarts-gateway` 和目标 Adapter 的运行时标识 |
+| `iat`、`exp`、`jti` | Unix 秒整数，有效期最长 60 秒，每次转发使用新的 UUID |
+| `session_id`、`user_id` | 与实际转发的 Managed Chat 会话头和用户头一致，缺省用户用 JSON `null` |
+| `wat_sha256` | 转发 WAT 的 UTF-8 字节的 SHA-256，无 WAT 时为 JSON `null` |
+| `body_sha256` | 按 [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785.html) 规范化转发的 Playground JSON 后，计算 UTF-8 字节的 SHA-256 |
+
+摘要均使用无填充的 base64url。网关须按 Playground 请求契约转发字段，保证签名内容与 Managed Chat 验证后交给 Adapter 的 JSON 一致。重试时网关重新签发授权。Adapter 在本进程中拒绝重复的 `jti`，多实例的跨进程去重由网关负责。
+
+技能下载或准备失败时整轮返回 HTTP `502`。响应的 `error_code` 区分下载被拒绝、对象不存在、超时及包格式错误，`error_msg` 使用固定公开文案。
 
 Playground 的工具白名单受部署白名单约束，可以用 `skill` 允许运行时按需加载配置的技能。同一轮的代码解释器调用共享一个会话，轮次正常结束或取消后由 Adapter 释放。
 
@@ -110,7 +119,7 @@ Adapter 直接按 DSH ID 查询存档，不再读写旧版随机 ACP ID 的本�
 
 ### 通过 DSH profile 独立加载协议插件
 
-`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.12` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
+`agentarts` profile 由 DSH 启动 HTTP 宿主。`@agentarts/dsh-agentarts-a2a` 和 `@agentarts/dsh-agentarts-agui` 是各自独立的 bundle，共享宿主的监听端口、runner、鉴权和存储。HTTP 宿主继续通过已准备的 `acp` profile 启动 agent 子进程。协议插件使用 AgentArts SDK 和对应协议包的 `0.0.13` 版本，通过 `mountA2aHttp()` 和 `registerProtocol()` 分别挂载和注销路由。
 
 ```sh
 # 使用同一个 DSH_HOME，并按上文设置适用的鉴权模式。

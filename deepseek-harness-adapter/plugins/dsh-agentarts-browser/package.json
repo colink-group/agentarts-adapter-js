@@ -30,7 +30,7 @@
     "clean": "node ../../scripts/clean.mjs"
   },
   "dependencies": {
-    "@huaweicloud/agentarts-sdk": "0.0.12"
+    "@huaweicloud/agentarts-sdk": "0.0.13"
   },
   "dsh": {
     "bundle": {

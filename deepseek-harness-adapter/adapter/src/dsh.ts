@@ -1,12 +1,15 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
-import type { ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { AgentArtsRuntimeContext, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import { requireDeploymentWorkloadAccessToken, type HostedDshConfig } from './acp-config.js'
 import { SdkCredentialProvider, waitForCredentialSetup, type CredentialProvider } from './credential.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { runPlaygroundTurn } from './playground.js'
+import {
+    needsPlaygroundGatewayAuthorization, playgroundGatewayAuthorizationRequired, type PlaygroundGatewayRequest,
+} from './playground-gateway.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
 
 interface ManagedChatTurn {
@@ -38,15 +41,15 @@ export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
     private prepareCredentials: HostedDshConfig['prepareCredentials']
     private readonly preparePlaygroundDefaults: HostedDshConfig['preparePlaygroundDefaults']
-    private readonly playgroundResources: HostedDshConfig['playgroundResources']
+    private readonly verifyPlaygroundGateway: HostedDshConfig['verifyPlaygroundGateway']
     private credentialSetup?: Promise<void>
     private readonly shutdown = new AbortController()
 
-    constructor({ prepareCredentials, preparePlaygroundDefaults, playgroundResources, ...config }: HostedDshConfig,
+    constructor({ prepareCredentials, preparePlaygroundDefaults, verifyPlaygroundGateway, ...config }: HostedDshConfig,
         private readonly playgroundCredentials: CredentialProvider = SdkCredentialProvider.fromRegion()) {
         this.prepareCredentials = prepareCredentials
         this.preparePlaygroundDefaults = preparePlaygroundDefaults
-        this.playgroundResources = playgroundResources
+        this.verifyPlaygroundGateway = verifyPlaygroundGateway
         this.runtime = new AcpRuntime(config, true)
     }
 
@@ -100,8 +103,14 @@ export class DshRunner implements HarnessRunner {
             .catch(error => { throw toRuntimeError(error) })
     }
 
-    async runPlayground(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal) {
+    async runPlayground(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal,
+        gateway?: Omit<PlaygroundGatewayRequest, 'wat'>) {
         const execution = AbortSignal.any([signal, this.shutdown.signal])
+        execution.throwIfAborted()
+        if (needsPlaygroundGatewayAuthorization(body)) {
+            if (!this.verifyPlaygroundGateway || !gateway) throw playgroundGatewayAuthorizationRequired()
+            await this.verifyPlaygroundGateway(body, { ...gateway, wat: AgentArtsRuntimeContext.getWorkloadAccessToken() })
+        }
         return runPlaygroundTurn(body, {
             defaults: async () => {
                 const inherited = this.prepareCredentials && await this.preparePlaygroundDefaults?.({
@@ -110,7 +119,6 @@ export class DshRunner implements HarnessRunner {
                 }, execution)
                 return { ...this.runtime.config, ...inherited }
             },
-            resources: this.playgroundResources,
             provider: this.playgroundCredentials,
             requestId,
             signal: execution,

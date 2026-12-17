@@ -8,7 +8,7 @@ import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/s
 import { DataToolsHttpClient } from '@huaweicloud/agentarts-sdk/sdk/service/tools-http'
 import { resolveRegion, waitForCredentialSetup, type CredentialProvider } from './credential.js'
 import { modelProviderRows } from './patch.js'
-import { authorizePlaygroundResources, endpointUrl, modelEndpoint, toolEndpoint } from './playground-resources.js'
+import { endpointUrl, modelEndpoint, toolEndpoint } from './playground-resources.js'
 
 interface InterpreterSession {
     name: string
@@ -97,12 +97,15 @@ async function preparePlayground(
         const skillRoot = join(directory, 'skills')
         if (body.skills.length) {
             const modulePath = new URL('../../plugins/dsh-agentarts-skill/src/playground.js', import.meta.url)
-            const { preparePlaygroundSkills } = await import(modulePath.href)
+            const { preparePlaygroundSkills, PlaygroundSkillError } = await import(modulePath.href)
             try {
                 await preparePlaygroundSkills(body.skills.map(({ obs }) => obs), skillRoot, { signal })
-            } catch {
+            } catch (error) {
                 signal.throwIfAborted()
-                throw new RuntimeError('Could not download or read a Playground skill archive', { statusCode: 502 })
+                throw new RuntimeError('Could not prepare a Playground skill', {
+                    code: error instanceof PlaygroundSkillError ? (error as { code: string }).code : 'playground_skill_prepare_failed',
+                    statusCode: 502,
+                })
             }
         }
         rows.push({ id: 'dsh-agentarts-skill', disabled: true },
@@ -170,7 +173,6 @@ async function preparePlayground(
 
 interface PlaygroundTurnOptions {
     defaults: () => Promise<RuntimeConfig>
-    resources?: ReadonlySet<string>
     provider: CredentialProvider
     requestId: string
     signal: AbortSignal
@@ -179,10 +181,9 @@ interface PlaygroundTurnOptions {
 /** A debug turn owns its child and files until it completes, including while it awaits an answer. */
 export async function runPlaygroundTurn(
     body: ManagedAgentPlaygroundRequest,
-    { defaults, resources, provider, requestId, signal }: PlaygroundTurnOptions,
+    { defaults, provider, requestId, signal }: PlaygroundTurnOptions,
 ): Promise<TurnHandle> {
     signal.throwIfAborted()
-    authorizePlaygroundResources(body, resources)
     const inherited = await defaults()
     signal.throwIfAborted()
     const directory = await mkdtemp(join(tmpdir(), 'agentarts-playground-'))

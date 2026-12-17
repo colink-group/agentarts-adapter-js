@@ -8,6 +8,7 @@ import type { DshRunner } from './dsh.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { countsFor, metadataFor, summarizeUsage, type UsageCounts } from './managed-chat-usage.js'
 import { createManagedChatAuthenticator } from './protocol-options.js'
+import { PLAYGROUND_AUTHORIZATION_HEADER } from './playground-gateway.js'
 
 type QuestionSource = 'permission_interrupt' | 'confirm_interrupt' | 'ask_user_interrupt'
 interface PendingQuestion {
@@ -36,6 +37,21 @@ type HistoryRecord = { startedAt: number; index: number; message: ManagedAgentHi
 const APPROVAL = 'permission_interrupt'
 const NO_TURN = { ok: false, message: 'No active turn' } as const
 const TERMINATION_MESSAGES = { cancel: 'Turn cancelled', supplement: 'Turn ended and Todo kept for additional input' }
+const PLAYGROUND_ERRORS = {
+    playground_gateway_authorization_required: 'Playground gateway authorization is required',
+    playground_gateway_authorization_invalid: 'Playground gateway authorization is invalid',
+    playground_skill_invalid_source: 'Invalid Playground skill source',
+    playground_skill_credentials_unavailable: 'Playground skill storage credentials are unavailable',
+    playground_skill_signing_failed: 'Could not sign the Playground skill download',
+    playground_skill_fetch_denied: 'Playground skill download was denied',
+    playground_skill_not_found: 'Playground skill object was not found',
+    playground_skill_fetch_timeout: 'Playground skill download timed out',
+    playground_skill_fetch_failed: 'Could not download the Playground skill',
+    playground_skill_archive_too_large: 'Playground skill archive exceeds the size limit',
+    playground_skill_invalid_archive: 'Invalid Playground skill archive',
+    playground_skill_invalid_manifest: 'Invalid Playground skill manifest',
+    playground_skill_prepare_failed: 'Could not prepare a Playground skill',
+}
 const TOOL_NAMES = new Map<string, ManagedAgentToolName>([
     ['read', 'read_file'], ['read_file', 'read_file'], ['write', 'write_file'], ['write_file', 'write_file'],
     ['edit', 'edit_file'], ['edit_file', 'edit_file'], ['bash', 'bash'], ['list_files', 'list_files'],
@@ -204,14 +220,17 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
 
     return mountManagedChatHttp(app, {
         authenticate,
+        playgroundErrorMessages: PLAYGROUND_ERRORS,
         startChat(body, ctx) {
             return startTurn(body.query, ctx, () => runner.runManagedTurn({
                 principal: ctx.principal, sessionId: ctx.sessionId, requestId: ctx.requestId,
                 query: body.query, cwd: body.project_dir || undefined, skills: body.skills,
             }, ctx.signal))
         },
-        startPlayground(body, ctx) {
-            return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal))
+        startPlayground(body, ctx, headers) {
+            return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal, {
+                assertion: headers?.[PLAYGROUND_AUTHORIZATION_HEADER], sessionId: ctx.sessionId, userId: ctx.userId,
+            }))
         },
         async answerQuestion(body, ctx) {
             const key = keyFor(ctx)
