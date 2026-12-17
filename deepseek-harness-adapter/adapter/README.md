@@ -59,7 +59,7 @@ const response = await fetch('http://127.0.0.1:18092/v1/chat/completions', {
 
 ### Playground 调试
 
-Adapter 使用 Managed Chat 协议包 `0.1.1` 注册 `POST /v1/chat/playground`。SDK 将请求头传给 `startPlayground`，并通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
+Adapter 使用 Managed Chat 协议包 `0.1.1` 注册 `POST /v1/chat/playground`。SDK 通过 `playgroundErrorMessages` 返回 Adapter 注册的业务码和公开文案。Playground 的 HTTP 回归测试随 Adapter 的默认测试套件运行。
 
 请求支持 `query`、`system_prompt`、`allowed_tools`、技能的 OBS 下载地址、`model_config`，以及 `tools` 中的 MCP 网关、浏览器和代码解释器。每个调试轮次使用独立的 ACP 子进程。未传的配置继承部署默认值，仅解析本轮实际继承的部署凭证。显式传入 `mcp_config: []` 会取消使用默认 MCP 网关。
 
@@ -67,19 +67,14 @@ Adapter 使用 Managed Chat 协议包 `0.1.1` 注册 `POST /v1/chat/playground`�
 
 #### 网关资源授权
 
-提交模型配置、非空 MCP 列表、浏览器、代码解释器或非空技能列表时，网关先校验当前调用身份对每项资源、实际端点和出站身份的权限，再为转发请求签发授权。网关应从入站请求中清除同名授权头，并在受保护的容器转发链路注入 `X-Hw-AgentArts-Playground-Authorization`。Adapter 在下载技能、换取凭据和启动子进程前验签。缺少或无效的授权返回 `403`。使用部署默认资源的请求可以按原协议发起。
+Playground 复用 Managed Chat 的鉴权模式。启动时优先读取 `AGENTARTS_MANAGED_CHAT_AUTH_MODE`，未设置时继承 `AGENTARTS_PROTOCOL_AUTH_MODE`。客户端不能通过请求头或请求体切换模式。
 
-部署为 Adapter 提供 `AGENTARTS_PLAYGROUND_GATEWAY_PUBLIC_KEY`（PEM 格式 Ed25519 SPKI 公钥）和 `AGENTARTS_PLAYGROUND_GATEWAY_AUDIENCE`（每个运行时唯一）。网关保管私钥，使用紧凑格式 JWT，受保护头为 `alg: Ed25519`、`typ: agentarts-playground+jwt`。
-
-| Claim | 值 |
+| 生效模式 | 本轮资源配置 |
 | --- | --- |
-| `iss`、`aud` | `agentarts-gateway` 和目标 Adapter 的运行时标识 |
-| `iat`、`exp`、`jti` | Unix 秒整数，有效期最长 60 秒，每次转发使用新的 UUID |
-| `session_id`、`user_id` | 与实际转发的 Managed Chat 会话头和用户头一致，缺省用户用 JSON `null` |
-| `wat_sha256` | 转发 WAT 的 UTF-8 字节的 SHA-256，无 WAT 时为 JSON `null` |
-| `body_sha256` | 按 [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785.html) 规范化转发的 Playground JSON 后，计算 UTF-8 字节的 SHA-256 |
+| `trusted_gateway` | 网关完成授权后，可传入模型、MCP、浏览器、代码解释器和技能。沿用现有 `Authorization` 转发方式，无需额外的 Playground JWT、公钥或受众配置。 |
+| `bearer_token`（默认） | 可使用部署默认资源，也可传 `skills: []` 或 `tools.mcp_config: []` 停用对应资源。指定模型、浏览器、代码解释器或传入非空 MCP、技能列表时，Adapter 在取证和下载前返回 HTTP `403`，业务码为 `playground_gateway_authorization_required`。 |
 
-摘要均使用无填充的 base64url。网关须按 Playground 请求契约转发字段，保证签名内容与 Managed Chat 验证后交给 Adapter 的 JSON 一致。重试时网关重新签发授权。Adapter 在本进程中拒绝重复的 `jti`，多实例的跨进程去重由网关负责。
+启用 `trusted_gateway` 前，部署方须保证容器路由仅对可信网关开放。网关须在转发前校验调用者对所选资源、实际访问端点和出站身份的权限，包括技能下载地址及允许容器补签的 OBS 对象。Adapter 信任网关的授权结果，继续校验 URL 格式、技能名称和包内容。使用 `credential_provider_name` 时，仍须转发本次请求的 WAT，缺失时返回 HTTP `401`。
 
 技能下载或准备失败时整轮返回 HTTP `502`。响应的 `error_code` 区分下载被拒绝、对象不存在、超时及包格式错误，`error_msg` 使用固定公开文案。
 

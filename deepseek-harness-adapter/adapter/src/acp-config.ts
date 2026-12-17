@@ -6,7 +6,6 @@ import {
     waitForCredentialSetup, type CredentialProvider, type DeploymentCredentialSelection, type ResolvedCredentials,
 } from './credential.js'
 import { ADAPTER_ENV } from './adapter-env.js'
-import { loadPlaygroundGateway, type VerifyPlaygroundGateway } from './playground-gateway.js'
 import type { AdapterConfig } from './types.js'
 
 type DeploymentCredentials = Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>
@@ -15,7 +14,6 @@ export interface HostedDshConfig extends RuntimeConfig {
     prepareCredentials?: (workloadAccessToken: string, signal: AbortSignal) => Promise<DeploymentCredentials>
     preparePlaygroundDefaults?: (selection: DeploymentCredentialSelection, signal: AbortSignal) =>
         Promise<DeploymentCredentials | undefined>
-    verifyPlaygroundGateway?: VerifyPlaygroundGateway
 }
 
 export function requireDeploymentWorkloadAccessToken(): string {
@@ -31,14 +29,13 @@ export async function loadHostedDshConfig(
     env: NodeJS.ProcessEnv = process.env,
     provider: CredentialProvider = SdkCredentialProvider.fromRegion(resolveRegion(env)),
 ): Promise<HostedDshConfig> {
-    const verifyPlaygroundGateway = loadPlaygroundGateway(env)
     const configFile = env.AGENTRUN_CONFIG_FILE || env.AGENT_METADATA_FILE
-    if (!configFile && !env.agent_metadata && !env.AGENT_METADATA) return { ...loadConfig(env), verifyPlaygroundGateway }
+    if (!configFile && !env.agent_metadata && !env.AGENT_METADATA) return loadConfig(env)
 
     const childEnvOverrides = parseAcpChildEnv(env.DSH_ACP_CHILD_ENV)
     const config = loadAdapterConfig({ env })
 
-    const runtimeConfig = { ...buildRuntimeConfig(config, env, childEnvOverrides), verifyPlaygroundGateway }
+    const runtimeConfig = buildRuntimeConfig(config, env, childEnvOverrides)
     if (!needsDeploymentCredentials(config)) return runtimeConfig
     const timeoutMs = env[ADAPTER_ENV.dshTimeoutMs] ? config.dsh.timeoutMs : 10_000
 

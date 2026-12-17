@@ -1,4 +1,10 @@
 import { RuntimeError } from '@agentarts/harness-dsh-runtime'
+import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
+
+export function hasPlaygroundResourceOverrides(body: ManagedAgentPlaygroundRequest): boolean {
+    return Boolean(body.model_config || body.tools?.mcp_config?.length ||
+        body.tools?.browser || body.tools?.code_interpreter || body.skills?.length)
+}
 
 export function endpointUrl(value: string, field: string, allowHttp = false): URL {
     let url: URL | undefined

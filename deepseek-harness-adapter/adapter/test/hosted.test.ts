@@ -11,7 +11,7 @@ import { startHostedHarness } from '../src/app.js'
 import { loadHostedDshConfig } from '../src/acp-config.js'
 import { DshRunner } from '../src/dsh.js'
 import { managedChatSessionKey } from '../src/managed-chat-sessions.js'
-import { createManagedChatAuthenticator, createProtocolOptions } from '../src/protocol-options.js'
+import { createManagedChatAuth, createProtocolOptions } from '../src/protocol-options.js'
 import type { HarnessRunner } from '../src/runner.js'
 
 it('hosts a non-DSH runner and shuts it down once with an idle websocket', async () => {
@@ -78,14 +78,15 @@ it('passes the disabled token stream setting to hosted ACP with the stream bundl
 })
 
 it('rejects an unrecognized Managed Chat authentication mode', () => {
-    expect(() => createManagedChatAuthenticator({ AGENTARTS_MANAGED_CHAT_AUTH_MODE: 'auto' }))
+    expect(() => createManagedChatAuth({ AGENTARTS_MANAGED_CHAT_AUTH_MODE: 'auto' }))
         .toThrow('AGENTARTS_MANAGED_CHAT_AUTH_MODE must be bearer_token or trusted_gateway')
 })
 
 it('allows Managed Chat to override the shared authentication mode', async () => {
     const token = 'local-protocol-token-for-managed-chat'
-    const authenticate = createManagedChatAuthenticator({ AGENTARTS_PROTOCOL_AUTH_MODE: 'trusted_gateway',
+    const { authenticate, mode } = createManagedChatAuth({ AGENTARTS_PROTOCOL_AUTH_MODE: 'trusted_gateway',
         AGENTARTS_MANAGED_CHAT_AUTH_MODE: 'bearer_token', AGENTARTS_PROTOCOL_TOKEN: token })
+    expect(mode).toBe('bearer_token')
     const signal = new AbortController().signal
     expect(await authenticate({ headers: {}, signal })).toBeNull()
     expect(await authenticate({ headers: { authorization: 'Bearer ' + token }, signal })).toEqual({

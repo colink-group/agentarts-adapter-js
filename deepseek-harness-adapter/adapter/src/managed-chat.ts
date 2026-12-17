@@ -7,8 +7,7 @@ import { RuntimeError, type ManagedQuestion, type ManagedQuestionAnswer, type Ru
 import type { DshRunner } from './dsh.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { countsFor, metadataFor, summarizeUsage, type UsageCounts } from './managed-chat-usage.js'
-import { createManagedChatAuthenticator } from './protocol-options.js'
-import { PLAYGROUND_AUTHORIZATION_HEADER } from './playground-gateway.js'
+import { createManagedChatAuth } from './protocol-options.js'
 
 type QuestionSource = 'permission_interrupt' | 'confirm_interrupt' | 'ask_user_interrupt'
 interface PendingQuestion {
@@ -38,8 +37,7 @@ const APPROVAL = 'permission_interrupt'
 const NO_TURN = { ok: false, message: 'No active turn' } as const
 const TERMINATION_MESSAGES = { cancel: 'Turn cancelled', supplement: 'Turn ended and Todo kept for additional input' }
 const PLAYGROUND_ERRORS = {
-    playground_gateway_authorization_required: 'Playground gateway authorization is required',
-    playground_gateway_authorization_invalid: 'Playground gateway authorization is invalid',
+    playground_gateway_authorization_required: 'Playground resource overrides require a trusted gateway',
     playground_skill_invalid_source: 'Invalid Playground skill source',
     playground_skill_credentials_unavailable: 'Playground skill storage credentials are unavailable',
     playground_skill_signing_failed: 'Could not sign the Playground skill download',
@@ -74,7 +72,7 @@ function* chunks(text: string) {
 
 /** Bind the SDK's HTTP contract to the hosted DSH execution. */
 export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
-    const authenticate = createManagedChatAuthenticator(process.env)
+    const { authenticate, mode } = createManagedChatAuth(process.env)
     const active = new Map<string, ActiveTurn | null>()
     const history = new FileProtocolStorage(join(runner.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat', 'history'))
     const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId)
@@ -227,10 +225,8 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                 query: body.query, cwd: body.project_dir || undefined, skills: body.skills,
             }, ctx.signal))
         },
-        startPlayground(body, ctx, headers) {
-            return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal, {
-                assertion: headers?.[PLAYGROUND_AUTHORIZATION_HEADER], sessionId: ctx.sessionId, userId: ctx.userId,
-            }))
+        startPlayground(body, ctx) {
+            return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal, mode))
         },
         async answerQuestion(body, ctx) {
             const key = keyFor(ctx)

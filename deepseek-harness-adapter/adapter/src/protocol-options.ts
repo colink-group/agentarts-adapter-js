@@ -6,7 +6,7 @@ import type { HarnessEvent, HarnessRunner } from './runner.js'
 const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
 const PROTOCOL_AUTH_MODE = 'AGENTARTS_PROTOCOL_AUTH_MODE'
 const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
-type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
+export type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'
 
 export function readProtocolAuthMode(env: NodeJS.ProcessEnv,
     key: typeof PROTOCOL_AUTH_MODE | typeof MANAGED_CHAT_AUTH_MODE = PROTOCOL_AUTH_MODE): ProtocolAuthMode {
@@ -29,9 +29,10 @@ function createProtocolAuthenticator(env: NodeJS.ProcessEnv, mode: ProtocolAuthM
     }
 }
 
-export function createManagedChatAuthenticator(env: NodeJS.ProcessEnv): ProtocolAuthenticator {
+export function createManagedChatAuth(env: NodeJS.ProcessEnv) {
     const key = env[MANAGED_CHAT_AUTH_MODE] === undefined ? PROTOCOL_AUTH_MODE : MANAGED_CHAT_AUTH_MODE
-    return createProtocolAuthenticator(env, readProtocolAuthMode(env, key))
+    const mode = readProtocolAuthMode(env, key)
+    return { mode, authenticate: createProtocolAuthenticator(env, mode) }
 }
 
 export interface PlatformSessionPolicy {

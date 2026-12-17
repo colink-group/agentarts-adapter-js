@@ -82,7 +82,7 @@ it('requires the request WAT before resolving a credential provider', async () =
     expect(resolveApiKey).not.toHaveBeenCalled()
 })
 
-it('rejects a missing gateway authorization before starting any credential lookup', async () => {
+it('rejects direct resource overrides before starting any credential lookup', async () => {
     const resolveApiKey = vi.fn()
     const defaults = vi.fn()
     const runner = new DshRunner({ ...loadConfig({}), preparePlaygroundDefaults: defaults }, { resolveApiKey })
@@ -115,7 +115,7 @@ it.each([false, true])('skips replaced deployment credentials with or without a 
             ...(hasWat ? { memory_config: { id: 'inherited-memory', credential_provider_name: 'memory-provider' } } : {}),
         }),
     }, { resolveApiKey })
-    const runner = new DshRunner({ ...config, verifyPlaygroundGateway: async () => {} }, { resolveApiKey })
+    const runner = new DshRunner(config, { resolveApiKey })
     const signal = AbortSignal.timeout(10_000)
     try {
         await AgentArtsRuntimeContext.runInNewContext(async () => {
@@ -123,7 +123,7 @@ it.each([false, true])('skips replaced deployment credentials with or without a 
             const turn = await runner.runPlayground({
                 query: 'hello', model_config: { name: 'debug-model', base_url: 'http://127.0.0.1:8123/v1' },
                 tools: { mcp_config: [] },
-            }, 'debug-turn', signal, { sessionId: 'playground-test' })
+            }, 'debug-turn', signal, 'trusted_gateway')
             expect(await turn.result).toMatchObject({ ok: true })
             expect(resolveApiKey.mock.calls.map(([name]) => name)).toEqual(hasWat ? ['memory-provider'] : [])
 

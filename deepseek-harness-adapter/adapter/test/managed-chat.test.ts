@@ -1,30 +1,28 @@
-import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, type RuntimeEvent, type TurnHandle, type TurnResult } from '@agentarts/harness-dsh-runtime'
 import { CredentialProviderChain } from '@huaweicloud/agentarts-sdk/sdk/utils/metadata'
-import { SignJWT } from 'jose'
+import { zipSync } from 'fflate'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AsyncQueue } from '../../runtime/src/async-queue.js'
 import { DshRunner } from '../src/dsh.js'
 import { prepareHostedHarness } from '../src/hosted.js'
-import { loadPlaygroundGateway, PLAYGROUND_AUTHORIZATION_HEADER } from '../src/playground-gateway.js'
 
 const token = 'managed-chat-regression-token-with-32-bytes'
-const gatewayAudience = 'playground-test-runtime'
-const gateway = generateKeyPairSync('ed25519')
 const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
 let directory: string
-let hosted: ReturnType<typeof prepareHostedHarness>
+let hosted: ReturnType<typeof prepareHostedHarness> | undefined
 let runner: DshRunner
-let base: string
+let base: Promise<string> | undefined
 
 beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'managed-chat-test-'))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', undefined)
+    vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', undefined)
     vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', token)
     vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', directory)
     const config = loadConfig({
@@ -32,16 +30,19 @@ beforeEach(async () => {
         DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: `"${fakeAcp}"`,
     })
     config.acpEnv.FAKE_ACP_PLAYGROUND_SNAPSHOT = join(directory, 'snapshot.json')
-    runner = new DshRunner({ ...config, verifyPlaygroundGateway: loadPlaygroundGateway({
-        AGENTARTS_PLAYGROUND_GATEWAY_PUBLIC_KEY: gateway.publicKey.export({ format: 'pem', type: 'spki' }).toString(),
-        AGENTARTS_PLAYGROUND_GATEWAY_AUDIENCE: gatewayAudience,
-    }) })
+    runner = new DshRunner(config)
     vi.spyOn(runner, 'start').mockResolvedValue()
+    hosted = undefined
+    base = undefined
+})
+
+// Mount after the test selects the deployment's authentication mode.
+async function listen() {
     hosted = prepareHostedHarness(runner, { host: '127.0.0.1', port: 0, maxConcurrency: 1 })
     const server = hosted.listen()
     await once(server, 'listening')
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/chat`
-})
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/chat`
+}
 
 afterEach(async () => {
     try { await hosted?.stop() } finally {
@@ -50,25 +51,16 @@ afterEach(async () => {
     }
 })
 
-function request(route: string, { body, session = 'chat-test', headers = {}, signal = AbortSignal.timeout(8000) }:
+async function request(route: string, { body, session = 'chat-test', headers = {}, signal = AbortSignal.timeout(8000) }:
     { body?: object; session?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) {
-    return fetch(`${base}/${route}`, {
+    base ??= listen()
+    return fetch(`${await base}/${route}`, {
         method: body ? 'POST' : 'GET',
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': session,
             ...headers },
         body: body && JSON.stringify(body),
         signal,
     })
-}
-
-async function signGatewayRequest(canonicalBody: object, claims: Record<string, unknown> = {}) {
-    const now = Math.floor(Date.now() / 1000)
-    return new SignJWT({
-        iss: 'agentarts-gateway', aud: gatewayAudience, iat: now, exp: now + 30, jti: randomUUID(),
-        session_id: 'chat-test', user_id: null, wat_sha256: null,
-        body_sha256: createHash('sha256').update(JSON.stringify(canonicalBody)).digest('base64url'),
-        ...claims,
-    }).setProtectedHeader({ alg: 'Ed25519', typ: 'agentarts-playground+jwt' }).sign(gateway.privateKey)
 }
 
 async function frames(response: Response) {
@@ -167,52 +159,103 @@ it('runs the SDK Playground route and resumes approval through completions', asy
     expect(normal.find(frame => frame.event === 'chat.delta')?.data.content).toBe('Hello')
 })
 
-it('rejects direct Playground resource overrides without a gateway assertion', async () => {
-    const response = await request('playground', { body: {
-        query: 'hello', model_config: { name: 'unconfigured', base_url: 'https://model.example/v1', use_model_proxy: false },
-    } })
-    expect(response.status).toBe(403)
-    expect(await response.json()).toMatchObject({ error_code: 'playground_gateway_authorization_required' })
+const modelConfig = { base_url: 'https://model.example/v1', name: 'debug-model', use_model_proxy: false }
+
+it.each([
+    { shared: undefined, chat: undefined },
+    { shared: 'trusted_gateway', chat: 'bearer_token' },
+])('keeps resource overrides out of direct mode (shared=$shared, chat=$chat)', async ({ shared, chat }) => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', shared)
+    vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', chat)
+    const headers = {
+        'x-hw-agentarts-playground-authorization': 'untrusted',
+        'x-hw-agentgateway-workload-access-token': 'untrusted',
+    }
+    const skill = { obs: { name: 'test-skill', obs_url: 'https://obs.example/skill.zip?Signature=example' } }
+    const mcp = { id: '15218c5b-1bdb-48b2-9b96-778febc821d4', name: 'debug-mcp', endpoint: 'https://mcp.example/mcp' }
+    for (const override of [
+        { model_config: modelConfig },
+        { skills: [skill] },
+        { tools: { mcp_config: [mcp] } },
+        { tools: { browser: { name: 'debug-browser', endpoint: 'https://browser.example' } } },
+        { tools: { code_interpreter: { name: 'debug-interpreter', endpoint: 'https://code.example' } } },
+    ]) {
+        const response = await request('playground', { body: { query: 'hello', ...override }, headers })
+        expect(response.status).toBe(403)
+        expect(await response.json()).toMatchObject({ error_code: 'playground_gateway_authorization_required' })
+    }
+    const normal = await frames(await request('playground', {
+        body: { query: 'hello', skills: [], tools: { mcp_config: [] } },
+    }))
+    expect(normal.at(-1)?.event).toBe('chat.final')
 })
 
-it('uses the forwarded gateway assertion only for the signed resource request', async () => {
-    const modelConfig = { base_url: 'https://model.example/v1', name: 'debug-model', use_model_proxy: false }
-    const body = { query: 'hello', model_config: modelConfig }
-    const canonical = { model_config: modelConfig, query: body.query }
-    const auth = await signGatewayRequest(canonical)
-    const headers = { [PLAYGROUND_AUTHORIZATION_HEADER]: auth }
-    const attempts = [
-        { body: { ...body, model_config: { ...modelConfig, base_url: 'https://other.example/v1' } }, headers },
-        { body: { ...body, model_config: { ...modelConfig, credential_provider_name: 'different-provider' } }, headers },
-        { body, headers, session: 'another-session' },
-        { body, headers: { ...headers, 'x-hw-agentgateway-workload-access-token': 'different-WAT' } },
-        { body, headers: { [PLAYGROUND_AUTHORIZATION_HEADER]: await signGatewayRequest(canonical, { aud: 'other-runtime' }) } },
-        { body, headers: { [PLAYGROUND_AUTHORIZATION_HEADER]: await signGatewayRequest(canonical, {
-            iat: 100, exp: 130,
-        }) } },
-    ]
-    for (const input of attempts) {
-        const response = await request('playground', input)
-        expect(response.status).toBe(403)
-        expect(await response.json()).toMatchObject({ error_code: 'playground_gateway_authorization_invalid' })
+it.each([
+    { shared: 'trusted_gateway', chat: undefined },
+    { shared: 'bearer_token', chat: 'trusted_gateway' },
+])('uses the Managed Chat gateway mode for model overrides (shared=$shared, chat=$chat)', async ({ shared, chat }) => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', shared)
+    vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', chat)
+    vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', undefined)
+    const response = await request('playground', { body: { query: 'hello', model_config: modelConfig } })
+    expect((await frames(response)).at(-1)?.event).toBe('chat.final')
+    const snapshot = JSON.parse(await readFile(join(directory, 'snapshot.json'), 'utf8'))
+    expect(snapshot.patch).toContain(modelConfig.base_url)
+})
+
+it('still requires a WAT for an explicit credential provider behind the gateway', async () => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    const response = await request('playground', { body: {
+        query: 'hello', model_config: { ...modelConfig, credential_provider_name: 'model-key' },
+    } })
+    expect(response.status).toBe(401)
+    await response.text()
+})
+
+it.each([true, false])('loads a gateway-approved skill (presigned=%s)', async presigned => {
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+    vi.stubEnv('HUAWEICLOUD_SDK_AK', 'fixture-ak')
+    vi.stubEnv('HUAWEICLOUD_SDK_SK', 'fixture-sk')
+    vi.stubEnv('HUAWEICLOUD_SDK_SECURITY_TOKEN', 'fixture-sts')
+    vi.stubEnv('HUAWEICLOUD_SDK_IDP_ID', undefined)
+    const source = 'https://test-bucket.obs.dualstack.cn-southwest-301.beta.myhuaweicloud.com:443/skill.zip'
+    const obs_url = source + (presigned ? '?AccessKeyId=original&Expires=2000000000&Signature=original%3D' : '')
+    const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url } }] }
+    const archive = zipSync({ 'package/SKILL.md': Buffer.from('---\nname: test-skill\ndescription: Example skill\n---\n') })
+    const originalFetch = globalThis.fetch
+    const download = vi.fn(async (_url: string) => new Response(Buffer.from(archive)))
+    vi.stubGlobal('fetch', (target: string, options?: RequestInit) =>
+        target.startsWith('http://127.0.0.1:') ? originalFetch(target, options) : download(target))
+    const lookup = vi.spyOn(CredentialProviderChain.prototype, 'getCredentials')
+    try {
+        const result = await frames(await request('playground', { body }))
+        expect(result.at(-1)?.event).toBe('chat.final')
+        expect(download).toHaveBeenCalledOnce()
+        expect(lookup).toHaveBeenCalledTimes(presigned ? 0 : 1)
+        const [url] = download.mock.calls[0]
+        if (presigned) expect(url).toBe(obs_url)
+        else {
+            const signed = new URL(url)
+            expect(signed.searchParams.get('AccessKeyId')).toBe('fixture-ak')
+            expect(signed.searchParams.get('Signature')).toBeTruthy()
+            expect(signed.searchParams.get('x-obs-security-token')).toBe('fixture-sts')
+        }
+    } finally {
+        lookup.mockRestore()
+        vi.unstubAllGlobals()
     }
-    const accepted = await frames(await request('playground', { body, headers }))
-    expect(accepted.some(frame => frame.event === 'chat.final')).toBe(true)
-    const replay = await request('playground', { body, headers })
-    expect(replay.status).toBe(403)
-    await replay.text()
 })
 
 it('releases the Playground session on disconnect while OBS credentials are still pending', async () => {
     const obs_url = 'https://test-bucket.obs.cn-north-4.myhuaweicloud.com/skill.zip'
     const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url } }] }
-    const headers = { [PLAYGROUND_AUTHORIZATION_HEADER]: await signGatewayRequest(body) }
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
     const credentials = Promise.withResolvers<never>()
     const lookup = vi.spyOn(CredentialProviderChain.prototype, 'getCredentials').mockReturnValue(credentials.promise)
     const start = vi.spyOn(runner, 'runPlayground')
     const controller = new AbortController()
     try {
-        const pending = request('playground', { body, headers, signal: controller.signal })
+        const pending = request('playground', { body, signal: controller.signal })
         await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce(), { timeout: 3000 })
         controller.abort()
         await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
@@ -226,24 +269,23 @@ it('releases the Playground session on disconnect while OBS credentials are stil
     }
 })
 
-it('reports an authorized skill download failure before starting SSE without leaking the signed URL', async () => {
+it.each([
+    { status: 403, code: 'playground_skill_fetch_denied', message: 'Playground skill download was denied' },
+    { status: 404, code: 'playground_skill_not_found', message: 'Playground skill object was not found' },
+])('reports OBS $status before SSE without leaking the signed URL', async ({ status, code, message }) => {
     const url = 'https://obs.example/skill.zip?Signature=private-test-signature'
     const body = { query: 'hello', skills: [{ obs: { name: 'test-skill', obs_url: url } }] }
-    const assertion = await signGatewayRequest(body)
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
     const originalFetch = globalThis.fetch
-    const download = vi.fn(async () => new Response(url, { status: 404 }))
+    const download = vi.fn(async () => new Response(url, { status }))
     vi.stubGlobal('fetch', (target: string, options?: RequestInit) =>
         target === url ? download() : originalFetch(target, options))
     try {
-        const response = await request('playground', {
-            body, headers: { [PLAYGROUND_AUTHORIZATION_HEADER]: assertion },
-        })
+        const response = await request('playground', { body })
         expect(download).toHaveBeenCalledOnce()
         expect(response.status).toBe(502)
         const result = await response.text()
-        expect(JSON.parse(result)).toMatchObject({
-            error_code: 'playground_skill_not_found', error_msg: 'Playground skill object was not found',
-        })
+        expect(JSON.parse(result)).toMatchObject({ error_code: code, error_msg: message })
         expect(result).not.toContain('private-test-signature')
         expect(result).not.toContain('chat.delta')
     } finally {

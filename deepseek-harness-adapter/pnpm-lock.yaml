@@ -46,9 +46,6 @@ importers:
       fflate:
         specifier: ^0.8.2
         version: 0.8.3
-      jose:
-        specifier: 6.2.18
-        version: 6.2.18
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
