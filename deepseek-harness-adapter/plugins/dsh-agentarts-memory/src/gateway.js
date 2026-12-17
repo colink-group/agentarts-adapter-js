@@ -18,6 +18,7 @@
  * | search | `POST /v1/core/spaces/{space_id}/memories/search` |
  * | remove | `DELETE /v1/core/spaces/{space_id}/memories/{memory_id}` |
  * | session | `POST /v1/core/spaces/{space_id}/sessions` |
+ * | session read | `GET /v1/core/spaces/{space_id}/sessions/{session_id}` |
  * | messages | `POST /v1/core/spaces/{space_id}/sessions/{session_id}/messages` |
  *
  * Auth is `Authorization: Bearer <api key>`; the data plane does no request
@@ -27,10 +28,12 @@
  * @module dsh-agentarts-memory/gateway
  */
 
+import { cloudSessionId } from './config.js'
+
 /** Failure of one gateway call. `code` is stable and safe to branch on. */
 export class GatewayError extends Error {
   /**
-   * @param {string} code - `unconfigured` | `timeout` | `aborted` | `http` | `network`
+   * @param {string} code - `unconfigured` | `timeout` | `aborted` | `http` | `network` | `conflict`
    * @param {string} message - human readable detail
    */
   constructor(code, message) {
@@ -38,6 +41,39 @@ export class GatewayError extends Error {
     this.name = 'GatewayError'
     this.code = code
   }
+}
+
+/**
+ * `meta` key the AgentArts runtime session store (`dsh-agentarts-session-persistence`)
+ * stamps on the Sessions it owns. A Session carrying it belongs to that
+ * plugin, not to this one.
+ */
+const RUNTIME_SESSION_META = 'harness'
+
+/** `meta` key this plugin stamps on the Sessions it owns. */
+const MEMORY_SESSION_META = 'dsh_memory'
+
+/** Codec identifier of the message rows this plugin writes. */
+const MEMORY_CODEC = 'dsh-memory/v1'
+
+/**
+ * Read the `meta` object of a cloud Session, whether the backend returns it as
+ * an object or as a JSON string.
+ *
+ * @param {unknown} session - cloud Session payload
+ * @returns {Record<string, unknown>|undefined}
+ */
+function sessionMeta(session) {
+  const meta = session !== null && typeof session === 'object' ? session.meta : undefined
+  if (typeof meta === 'string') {
+    try {
+      const parsed = JSON.parse(meta)
+      return parsed !== null && typeof parsed === 'object' ? parsed : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return meta !== null && typeof meta === 'object' ? meta : undefined
 }
 
 /**
@@ -281,31 +317,28 @@ export class MemoryGateway {
   /**
    * Push conversation messages so the platform extracts long-term memories.
    *
-   * @param {string} sessionId - DSH session id, reused as the cloud session id
+   * The cloud Session id is **not** the DSH session id: it is the DSH session
+   * id under this plugin's own namespace (`<sessionIdPrefix><dsh session id>`).
+   * The runtime session store (`dsh-agentarts-session-persistence`) writes its
+   * Sessions under the bare DSH session id, and both encodings cannot share one
+   * message stream: the runtime rows carry `skip_extract` and a `meta.harness`
+   * marker, the rows written here carry `is_force_extract` and none. A shared
+   * Session would mix them and break the runtime's `seq` bookkeeping.
+   *
+   * @param {string} sessionId - DSH session id; the cloud id is derived from it
    * @param {Array<{role: string, content: string}>} messages - plain text turns
-   * @param {{idempotencyKey?: string}} [options] - per-batch key; defaults to the session id
+   * @param {{idempotencyKey?: string}} [options] - per-batch key; defaults to the cloud session id
    * @returns {Promise<number>} number of messages accepted
    */
   async pushMessages(sessionId, messages, options = {}) {
-    const id = String(sessionId ?? '').trim()
-    if (id === '') throw new GatewayError('http', 'session id must not be empty')
+    const dshId = String(sessionId ?? '').trim()
+    if (dshId === '') throw new GatewayError('http', 'session id must not be empty')
     if (!Array.isArray(messages) || messages.length === 0) return 0
 
+    const id = cloudSessionId(this.#config.sessionIdPrefix, dshId)
     const space = this.#spacePath()
 
-    /** @type {Record<string, unknown>} */
-    const sessionBody = { id }
-    if (this.#config.actorId !== '') sessionBody.actor_id = this.#config.actorId
-    if (this.#config.assistantId !== '') sessionBody.assistant_id = this.#config.assistantId
-
-    try {
-      await this.request('POST', `${space}/sessions`, { body: sessionBody, label: 'memory session create' })
-    } catch (error) {
-      // A session that already exists is the normal case after the first
-      // capture; only a genuine failure is worth reporting.
-      const message = error instanceof Error ? error.message : String(error)
-      if (error?.code !== 'http' || !/exist|conflict|duplicate|409/i.test(message)) throw error
-    }
+    await this.#ensureSession(space, id)
 
     const batch = await this.request('POST', `${space}/sessions/${encodeURIComponent(id)}/messages`, {
       body: {
@@ -321,5 +354,62 @@ export class MemoryGateway {
     })
 
     return Array.isArray(batch?.messages) ? batch.messages.length : messages.length
+  }
+
+  /**
+   * Make sure the cloud Session exists and belongs to this plugin.
+   *
+   * A Session that already exists is the normal case after the first write, so
+   * the conflict is tolerated — but only after its owner was checked. The
+   * runtime session store stamps `meta.harness` on the Sessions it owns;
+   * appending to such a Session would interleave two message encodings in one
+   * stream, so the write is refused with an explicit error instead of quietly
+   * corrupting the other plugin's log.
+   *
+   * @param {string} space - the space path prefix
+   * @param {string} id - cloud Session id
+   * @returns {Promise<unknown>} the cloud Session payload
+   */
+  async #ensureSession(space, id) {
+    /** @type {Record<string, unknown>} */
+    const body = { id, meta: { [MEMORY_SESSION_META]: { codec: MEMORY_CODEC } } }
+    if (this.#config.actorId !== '') body.actor_id = this.#config.actorId
+    if (this.#config.assistantId !== '') body.assistant_id = this.#config.assistantId
+
+    try {
+      const created = await this.request('POST', `${space}/sessions`, { body, label: 'memory session create' })
+      this.#assertOwner(created, id)
+      return created
+    } catch (error) {
+      // A session that already exists is the normal case after the first
+      // capture; only a genuine failure is worth reporting.
+      const message = error instanceof Error ? error.message : String(error)
+      if (error?.code !== 'http' || !/exist|conflict|duplicate|409/i.test(message)) throw error
+    }
+
+    // The Session already exists: read it back to find out who owns it.
+    const session = await this.request('GET', `${space}/sessions/${encodeURIComponent(id)}`, {
+      label: 'memory session read',
+    })
+    this.#assertOwner(session, id)
+    return session
+  }
+
+  /**
+   * Refuse to write into a Session the runtime session store owns.
+   *
+   * @param {unknown} session - cloud Session payload
+   * @param {string} id - cloud Session id
+   * @returns {void}
+   */
+  #assertOwner(session, id) {
+    const meta = sessionMeta(session)
+    if (meta === undefined || meta[RUNTIME_SESSION_META] === undefined) return
+    throw new GatewayError(
+      'conflict',
+      `cloud session "${id}" belongs to the AgentArts runtime session store ` +
+        '(dsh-agentarts-session-persistence); this plugin writes to its own session namespace — ' +
+        'set a different sessionIdPrefix',
+    )
   }
 }

@@ -12,6 +12,7 @@ plugin installs from the repository with no build step and no dependency:
 | semantic search | `POST /v1/core/spaces/{space_id}/memories/search` |
 | delete a memory record | `DELETE /v1/core/spaces/{space_id}/memories/{memory_id}` |
 | create a session | `POST /v1/core/spaces/{space_id}/sessions` |
+| read a session | `GET /v1/core/spaces/{space_id}/sessions/{session_id}` |
 | append messages | `POST /v1/core/spaces/{space_id}/sessions/{session_id}/messages` |
 
 Authentication is `Authorization: Bearer <api key>`; no request signing is
@@ -23,10 +24,11 @@ patch row as a fallback: `AGENTARTS_MEMORY_SPACE_ID` (space),
 `HUAWEICLOUD_SDK_REGION` → `HUAWEICLOUD_REGION` → `OS_REGION_NAME` (region,
 default `cn-southwest-2`), `AGENTARTS_MEMORY_DATA_ENDPOINT` (base URL override,
 default `https://memory.<region>.huaweicloud-agentarts.com`),
-`AGENTARTS_MEMORY_USER_ID` (`actor_id`, default `dsh-user`) and
-`AGENTARTS_MEMORY_RERANK` (search reranking, default on). These are the same
-names the AgentArts memory toolkit uses, so one export configures every
-integration.
+`AGENTARTS_MEMORY_USER_ID` (`actor_id`, default `dsh-user`),
+`AGENTARTS_MEMORY_RERANK` (search reranking, default on) and
+`AGENTARTS_MEMORY_SESSION_ID_PREFIX` (namespace prefix of the cloud Sessions,
+default `memory-`). These are the same names the AgentArts memory toolkit uses,
+so one export configures every integration.
 
 `actor_id` is the recall filter that matters most: it **must equal the actor id
 used when the memories were written**, otherwise search returns HTTP 200 with
@@ -44,8 +46,9 @@ installed but completely out of the way.
 
 - `huawei_memory_search(query, top_k?, strategy_type?)` — semantic search, returns
   scored memory texts.
-- `huawei_memory_save(content)` — adds one user message to the current session
-  (short-term memory) with `is_force_extract: true`, so the platform's strategies
+- `huawei_memory_save(content)` — adds one user message to the cloud Session of
+  the current DSH session (short-term memory) with `is_force_extract: true`, so
+  the platform's strategies
   extract the long-term record. Extraction is asynchronous, so the fact may not
   be searchable immediately. This path deliberately does not create a long-term
   record directly: merge/dedup policy belongs to the space strategies.
@@ -73,11 +76,57 @@ it blocks the step that is about to call the model; `timeoutMs` (default 5000ms)
 still governs writes and capture. Either failure path degrades silently.
 
 **`capture.enabled`** (default `false`) — on `session/disposed` the dialogue turns
-of the session are pushed with `is_force_extract: true`, using the DSH session id
-both as the cloud session id and as the idempotency key. Tool calls and tool
+of the session are pushed with `is_force_extract: true`, into the cloud Session
+of this plugin's namespace (see below); the idempotency key binds the DSH
+session id to the session's current `seq`, so every capture is a distinct,
+accepted push. Tool calls and tool
 results are not uploaded. Messages are the short-term store (`message_ttl_hours`,
 7 days by default); long-term memory is always produced by platform extraction,
 never written directly by this plugin.
+
+## The cloud Session namespace
+
+Both write paths (`huawei_memory_save` and `capture`) push into an AgentArts
+Session. The cloud Session id is **not** the DSH session id — it is the DSH
+session id under this plugin's namespace:
+
+```
+DSH session id      session-42
+cloud Session id    memory-session-42      # <sessionIdPrefix><dsh session id>
+```
+
+The prefix (`sessionIdPrefix`, or `$AGENTARTS_MEMORY_SESSION_ID_PREFIX`, default
+`memory-`) is never empty: an empty prefix would put this plugin back into the
+namespace of the runtime session store
+(`dsh-agentarts-session-persistence`), which writes its Sessions under the bare
+DSH session id.
+
+The complete cloud Session id must fit the AgentArts limit of 64 characters from
+`[A-Za-z0-9._-]`. It is validated before the first request, and the error names
+the prefix length available for that DSH session id (28 characters for a
+36-character session id).
+
+The two encodings cannot share one Session:
+
+| | runtime session store | this plugin |
+| --- | --- | --- |
+| Session id | `<dsh session id>` | `<prefix><dsh session id>` |
+| Message row id | `hmsg-<offset>` | assigned by the platform |
+| Row metadata | `meta.harness` with `codec: dsh/v1` | none |
+| Extraction | `skip_extract: true` (never extracted) | `is_force_extract: true` (extracted) |
+
+A shared Session would interleave both encodings in one `seq` range: the runtime
+appends would fail their `prev_seq` check
+(`SESSION_MESSAGE_POSITION_CONFLICT`), and a restore would fail on the first
+foreign row (`Invalid runtime message identity`). With separate namespaces the
+extraction only ever sees the dialogue rows written here, and the runtime log
+only ever holds runtime events.
+
+As a safety net, a write into a Session that the runtime store owns is refused
+instead of performed: the Sessions this plugin creates carry
+`meta.dsh_memory.codec = dsh-memory/v1`, and a Session carrying `meta.harness`
+belongs to the runtime store, so the write fails with an explicit error naming
+the Session id and the `sessionIdPrefix` setting.
 
 ## Known limitations
 

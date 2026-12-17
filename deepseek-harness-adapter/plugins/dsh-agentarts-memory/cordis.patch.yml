@@ -33,6 +33,11 @@
         endpoint: ''                 # fallback: $AGENTARTS_MEMORY_DATA_ENDPOINT
         actorId: ''                  # fallback: $AGENTARTS_MEMORY_USER_ID (default dsh-user)
         assistantId: dsh
+        # Namespace of the cloud Session ids this plugin owns. The runtime
+        # session store (dsh-agentarts-session-persistence) writes its Sessions
+        # under the bare DSH session id, so this prefix keeps the two message
+        # streams apart when both plugins share one Space. Never empty.
+        sessionIdPrefix: 'memory-'      # fallback: $AGENTARTS_MEMORY_SESSION_ID_PREFIX
         timeoutMs: 5000
         rerank: true                 # fallback: $AGENTARTS_MEMORY_RERANK
         recall:

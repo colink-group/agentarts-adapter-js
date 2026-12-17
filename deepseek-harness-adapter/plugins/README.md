@@ -24,6 +24,10 @@
 
 `agentarts-adapter prepare-hosted-profile` 将 A2A 和 AG-UI bundle 装配到 `agentarts` HTTP profile。HTTP 宿主提供两者所需的 `agentArtsHost` 服务。
 
+## 同一 Space 内的写入方
+
+`dsh-agentarts-session-persistence` 与 `dsh-agentarts-memory` 都可以指向同一个 AgentArts Space：前者以 DSH session id 原样作为云端 Session id，后者使用带前缀的命名空间（`<sessionIdPrefix><dsh session id>`，默认 `memory-`）。两者写入的消息编码不同，不能混在同一个 Session 里。详见[记忆插件的命名空间说明](dsh-agentarts-memory/README.md#session-namespace)与[会话持久化的命名空间说明](dsh-agentarts-session-persistence/README.md#云端-session-命名空间)。
+
 `adapter/src/patch.ts` 的 `HOST_PLUGINS` 把 ACP 插件的运行文件复制到 profile 的
 `vendor/` 与 `node_modules/`，并登记进 `profile/package.json` 的 `dsh.profile.bundles`，
 因此 DSH 加载 profile 时无需从 npm 安装插件。

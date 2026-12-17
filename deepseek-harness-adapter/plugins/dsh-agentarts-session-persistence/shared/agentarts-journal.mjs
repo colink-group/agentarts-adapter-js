@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { messageId } from './message-parts.mjs';
+import { messageId, foreignRow, harnessMeta } from './message-parts.mjs';
 import { SessionStoreError } from './session-store-error.mjs';
 
 const MESSAGE_LIMIT = 100;
@@ -143,6 +143,10 @@ export class SessionJournal {
   readReceipt(receipt, start, count) {
     if (receipt.count !== count || !Array.isArray(receipt.messages) || receipt.messages.length !== count) throw new Error('Incomplete runtime message receipt');
     const events = receipt.messages.map((row, index) => {
+      // A row without this codec's marker was not written here: it belongs to
+      // another writer that appends to the same cloud Session. Reporting it as
+      // a lost skip_extract flag would send the operator after the wrong bug.
+      if (harnessMeta(row)?.codec !== this.#codec.format) throw foreignRow();
       if (row.skip_extract !== true) throw new Error('AgentArts did not preserve skip_extract');
       if (row.seq !== start + index + 1) throw new Error('Invalid runtime message receipt position');
       return this.#codec.decodeMessage(row);

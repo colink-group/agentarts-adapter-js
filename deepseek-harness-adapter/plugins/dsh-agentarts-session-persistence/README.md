@@ -9,7 +9,7 @@
 插件运行和源码构建均使用[工作区要求的 Node.js 版本](../../package.json)（`^24.22.3 || >=26.13.1`）。从源码构建时，在 `deepseek-harness-adapter` 目录运行 `pnpm install --frozen-lockfile`，再到本插件目录运行 `npm pack` 生成安装包。插件安装时会安装 AgentArts SDK。
 
 ```bash
-dsh plugin --profile tui add /absolute/path/to/agentarts-dsh-agentarts-session-persistence-0.1.2.tgz
+dsh plugin --profile tui add /absolute/path/to/agentarts-dsh-agentarts-session-persistence-0.1.3.tgz
 export AGENTARTS_MEMORY_DATA_ENDPOINT=https://memory.cn-southwest-2.huaweicloud-agentarts.com
 export AGENTARTS_MEMORY_SPACE_ID='your-space-id'
 dsh --profile tui
@@ -28,6 +28,21 @@ dsh --profile tui
 在 Cordis 配置中选择 `authType: API_KEY`（默认）或 `authType: IAM`。`endpoint` 和 `spaceId` 优先读取非空的环境变量，其次读取 Cordis 配置。`apiKey` 是秘密字段，显式的非空值优先于环境变量。建议通过环境变量注入密钥。
 
 记忆库端点需支持 `prev_seq`。多进程使用同一个 Space 时，每个会话由一个进程负责写入。
+
+## 云端 Session 命名空间
+
+本插件以 **DSH session id 原样**作为云端 Session id（`meta.harness.storage = messages/v1`）。同一 Space 内若还安装了 [`dsh-agentarts-memory`](../dsh-agentarts-memory/README.md)，两者必须使用不同的 Session 命名空间：记忆插件把自己的 Session 放在 `<sessionIdPrefix><dsh session id>`（默认 `memory-`）之下，因此不会与本插件写入同一个 Session。
+
+两种消息编码不能混在同一个 Session 里：
+
+| | 会话持久化（本插件） | 记忆插件 |
+| --- | --- | --- |
+| Session id | `<dsh session id>` | `<prefix><dsh session id>` |
+| Message 行 id | `hmsg-<offset>` | 由服务端分配 |
+| 行元数据 | `meta.harness`（`codec: dsh/v1`） | 无 |
+| 提取标记 | `skip_extract: true`（不参与提取） | `is_force_extract: true`（参与提取） |
+
+若仍出现同 Session 混写，本插件读取时会报 `Invalid runtime message identity`（行缺少 `dsh/v1` 元数据），写入时会报 `SESSION_MESSAGE_POSITION_CONFLICT`。请确认记忆插件的 `sessionIdPrefix` 不是空值。
 
 ## 使用 IAM 认证
 

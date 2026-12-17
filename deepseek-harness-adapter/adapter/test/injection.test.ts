@@ -106,6 +106,8 @@ describe('child env injection', () => {
       HUAWEICLOUD_SDK_AK: 'obs-ak',
       HUAWEICLOUD_SDK_SK: 'obs-sk',
       HUAWEICLOUD_SDK_SECURITY_TOKEN: 'obs-sts',
+      AGENTARTS_MEMORY_SESSION_ID_PREFIX: 'deploy-mem-',
+      AGENTARTS_MEMORY_RERANK: '0',
       AGENTRUN_DIR: '/home/agentarts',
       AGENTRUN_SKILLS_CONFIG: '{"skill-id":{"name":"json-processor","description":"Format JSON"}}',
       AGENTRUN_SKILLS_FORCE_REFRESH: '1',
@@ -141,6 +143,9 @@ describe('child env injection', () => {
     expect(env['HUAWEICLOUD_SDK_MEMORY_API_KEY']).toBe('memory-secret');
     expect(env['AGENTARTS_MEMORY_SPACE_ID']).toBe('memory-id');
     expect(env['AGENTARTS_MEMORY_DATA_ENDPOINT']).toBe('memory.internal');
+    // The memory plugin's operational switches follow its deployment config into the child.
+    expect(env['AGENTARTS_MEMORY_SESSION_ID_PREFIX']).toBe('deploy-mem-');
+    expect(env['AGENTARTS_MEMORY_RERANK']).toBe('0');
     expect(env['HUAWEICLOUD_SDK_REGION']).toBe('cn-southwest-2');
     expect(env['DEEPSEEK_BASE_URL']).toBe('https://model.example/v1');
     expect(env['AGENTRUN_DSH_SESSION_ID']).toBeUndefined();
@@ -170,10 +175,14 @@ describe('child env injection', () => {
       HUAWEICLOUD_SDK_MEMORY_API_KEY: 'must-not-leak',
       AGENTARTS_MEMORY_SPACE_ID: 'must-not-leak',
       AGENTARTS_MEMORY_DATA_ENDPOINT: 'must-not-leak',
+      AGENTARTS_MEMORY_SESSION_ID_PREFIX: 'must-not-leak',
+      AGENTARTS_MEMORY_RERANK: '0',
     });
     expect(env['HUAWEICLOUD_SDK_MEMORY_API_KEY']).toBeUndefined();
     expect(env['AGENTARTS_MEMORY_SPACE_ID']).toBeUndefined();
     expect(env['AGENTARTS_MEMORY_DATA_ENDPOINT']).toBeUndefined();
+    expect(env['AGENTARTS_MEMORY_SESSION_ID_PREFIX']).toBeUndefined();
+    expect(env['AGENTARTS_MEMORY_RERANK']).toBeUndefined();
   });
   it('passes the knowledge base variables to the child', () => {
     const { config } = fixture();

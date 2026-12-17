@@ -80,7 +80,7 @@ node -e "fetch('http://127.0.0.1:18092/v1/chat/completions',{method:'POST',heade
 |---|---|
 | `model_config.name` | `DSH_ACP_MODEL`（经 `applyModelConfig` 选中 `["agentarts-model","<name>"]`） |
 | `system_prompt` | `DSH_SYSTEM_PROMPT` |
-| `memory_config` | `name` 是可选的展示/标识字段；连接仍使用 `id`。其余连接字段映射到 `DSH_ACP_CHILD_ENV` 内：`AGENTARTS_MEMORY_SPACE_ID`、`AGENTARTS_MEMORY_DATA_ENDPOINT`、`HUAWEICLOUD_SDK_MEMORY_API_KEY` |
+| `memory_config` | `name` 是可选的展示/标识字段；连接仍使用 `id`。其余连接字段映射到 `DSH_ACP_CHILD_ENV` 内：`AGENTARTS_MEMORY_SPACE_ID`、`AGENTARTS_MEMORY_DATA_ENDPOINT`、`HUAWEICLOUD_SDK_MEMORY_API_KEY`；`AGENTARTS_MEMORY_SESSION_ID_PREFIX`、`AGENTARTS_MEMORY_RERANK` 从部署环境原样透传（没有 `memory_config` 时不透传） |
 | `skills` / `skills_config` + `user_bucket` | `DSH_ACP_CHILD_ENV` 内：`agent_metadata`（技能字段子集）、`AGENTRUN_DIR`、`AGENTRUN_SKILLS`、`AGENTRUN_SKILLS_CONFIG`、`AGENTRUN_USER_BUCKET`、`OBS_ENDPOINT` 等；新版 `skills_config` 由 OBS provider 提供目录并按需下载 |
 | `mcp_config`（数组）| `AGENTRUN_ACP_MCP_SERVERS`（**全部** gateway 转 `mcpServers`，见 §5） |
 | 模型/记忆/MCP 的 `credential_provider_name` | 首个推理轮次用请求 WAT 换取缺失的凭证，启动 ACP 时注入 `MODEL_API_KEY`、记忆 key 和 MCP headers |

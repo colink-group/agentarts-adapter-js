@@ -1,6 +1,6 @@
 {
   "name": "@agentarts/dsh-agentarts-memory",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Huawei Cloud AgentArts Memory for DeepSeek Harness: switchable semantic recall, memory tools and post-session capture. Self-contained data-plane client, no build step, no dependencies.",
   "private": true,
   "type": "module",

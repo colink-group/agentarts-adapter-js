@@ -96,10 +96,40 @@ export function messageRow({ codec, type, offset, payload, projection, role, dia
   };
 }
 
+/**
+ * The harness metadata of a Message row, or `undefined` when the row carries
+ * none.
+ *
+ * @param {{meta?: unknown}} row - one Message row
+ * @returns {Record<string, any>|undefined}
+ */
+export function harnessMeta(row) {
+  const meta = typeof row?.meta === 'string' ? JSON.parse(row.meta) : row?.meta;
+  return meta !== null && typeof meta === 'object' ? meta.harness : undefined;
+}
+
+/**
+ * The error for a row this codec does not own.
+ *
+ * Only this plugin writes `hmsg-<offset>` rows with a `dsh/v1` harness marker.
+ * A row without that marker was appended by another writer — the memory plugin
+ * (`dsh-agentarts-memory`) pushes plain dialogue rows into the same cloud
+ * Session when both are pointed at one Space — and its encoding is not
+ * compatible with the runtime codec, so the read stops instead of decoding a
+ * row that was never a runtime event.
+ *
+ * @returns {Error}
+ */
+export function foreignRow() {
+  return new Error('Invalid runtime message identity: the row does not carry the dsh/v1 harness metadata — ' +
+    'another writer (for example dsh-agentarts-memory) appends to the same cloud session id');
+}
+
 export function readMessageRow(row, codec) {
-  const metadata = (typeof row.meta === 'string' ? JSON.parse(row.meta) : row.meta)?.harness;
+  const metadata = harnessMeta(row);
   const seq = row.seq - 1;
-  if (metadata?.codec !== codec || !Number.isSafeInteger(seq) || seq < 0 ||
+  if (metadata?.codec !== codec) throw foreignRow();
+  if (!Number.isSafeInteger(seq) || seq < 0 ||
       row.id !== messageId(seq) || !Array.isArray(row.parts)) throw new Error('Invalid runtime message identity');
   const position = row.parts.findIndex(part => part.type === 'data');
   if (position < 0 || (metadata.encoding === 'raw' ? position !== 0 : metadata.encoding !== 'projected' || position === 0)) {

@@ -424,6 +424,13 @@ export function buildChildEnv(
       parentEnv['HUAWEICLOUD_REGION'] ??
       parentEnv['OS_REGION_NAME'] ??
       'cn-southwest-2';
+    // Operational switches of dsh-agentarts-memory: the cloud Session namespace
+    // and search reranking. They are not credentials, but they belong to the
+    // memory configuration, so they follow the same memory_config gate.
+    for (const key of ['AGENTARTS_MEMORY_SESSION_ID_PREFIX', 'AGENTARTS_MEMORY_RERANK']) {
+      const value = parentEnv[key];
+      if (value) env[key] = value;
+    }
   }
   // dsh-agentarts-knowledge-base：平台下发的知识库清单，原样转发，由插件按
   // agent_metadata.knowledge_config 的格式解析；部署侧导出的同名变量优先。

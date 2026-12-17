@@ -48,6 +48,7 @@ MCP server and the hook scripts:
 | `AGENTARTS_MEMORY_DATA_ENDPOINT` | | data-plane URL override | `https://memory.{region}.huaweicloud-agentarts.com` |
 | `AGENTARTS_MEMORY_USER_ID` | ⚠️ | `actor_id`; **must equal the writer's actor id**, otherwise recall returns empty results with no error | `dsh-user` |
 | `AGENTARTS_MEMORY_RERANK` | | search reranking: `1`/`true` on, `0`/`false` off | on |
+| `AGENTARTS_MEMORY_SESSION_ID_PREFIX` | | namespace prefix of the cloud Session ids this plugin writes | `memory-` |
 
 `HUAWEICLOUD_SDK_AK` / `HUAWEICLOUD_SDK_SK` are **not** used: the data plane
 authenticates with the API key only and does no request signing. No SDK
@@ -86,6 +87,7 @@ environment variables (environment wins whenever it is set):
     endpoint: ''                 # fallback only; prefer $AGENTARTS_MEMORY_DATA_ENDPOINT
     actorId: ''                  # fallback only; prefer $AGENTARTS_MEMORY_USER_ID
     assistantId: dsh
+    sessionIdPrefix: 'memory-'      # namespace of this plugin's cloud Sessions
     timeoutMs: 5000
     rerank: true                 # fallback; prefer $AGENTARTS_MEMORY_RERANK
     recall:
@@ -105,6 +107,35 @@ environment variables (environment wins whenever it is set):
 
 The simplest switch of all is the row's toggle in **Plugins** — that unmounts the
 plugin without touching this page.
+
+## Session namespace
+
+`huawei_memory_save` and `capture` push their rows into an AgentArts **Session**,
+and that Session needs an id. This plugin does **not** use the bare DSH session
+id: the cloud Session id is the DSH session id under this plugin's own
+namespace — `memory-session-42` for the DSH session `session-42`. The prefix is
+configurable (`sessionIdPrefix`, or `$AGENTARTS_MEMORY_SESSION_ID_PREFIX`) and
+is never empty.
+
+AgentArts limits a cloud Session id to 64 characters of `[A-Za-z0-9._-]`. The
+complete id is checked before any request: with a 36-character DSH session id
+the prefix can be at most 28 characters, and an over-long or invalid id fails
+with an error naming the usable prefix length. The default prefix fits a
+36-character session id.
+
+The reason is the runtime session store
+([`dsh-agentarts-session-persistence`](../dsh-agentarts-session-persistence/README.md)),
+which writes its Sessions under the bare DSH session id. The two plugins encode
+messages differently — the runtime rows carry `skip_extract` and a `meta.harness`
+marker, the rows written here carry `is_force_extract` and none — so one shared
+Session would mix both encodings and break the runtime's `seq` bookkeeping
+(`SESSION_MESSAGE_POSITION_CONFLICT`, `Invalid runtime message identity`).
+
+Both plugins can therefore run against **the same Space** at the same time: each
+keeps its own Sessions, and the long-term memory extraction only ever sees the
+dialogue rows written here. If a Session is already owned by the runtime store,
+this plugin refuses the write with an explicit error instead of corrupting the
+other plugin's log.
 
 ## In-session
 
@@ -127,6 +158,9 @@ plugin without touching this page.
   the same memories at every step.
 - **Only dialogue is captured.** Tool calls and tool results are dropped: shell
   output is exactly what should not be uploaded.
+- **Cloud Sessions are namespaced.** The Session id is
+  `<sessionIdPrefix><dsh session id>`, never the bare DSH session id, so this
+  plugin and the runtime session store can share one Space.
 - **No metadata round-trip.** The AgentArts search response does not return a
   record's `metadata`, so recalled text is used as-is rather than mapped back to
   local state.

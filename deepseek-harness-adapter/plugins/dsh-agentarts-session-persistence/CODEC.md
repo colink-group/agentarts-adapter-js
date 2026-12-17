@@ -8,6 +8,7 @@
 - Message 行的 `id` 固定为 `hmsg-<offset>`，与事件 `seq` 一一对应。
 - 写入使用 POST `/messages`，批次带 `prev_seq`（批首事件的 `seq`）与 `idempotency_key`；读取按 `seq` 升序分页，每页最多 100 行，单批次字节上限 2 MiB。
 - 读取回执逐行校验 `seq` 连续性与 `skip_extract` 保留情况，解码后再校验事件身份（见「解码与校验」）。
+- 云端 Session id 为 DSH session id 原样，本插件独占该命名空间。同一 Space 内其他写入方（例如 `dsh-agentarts-memory`）必须使用带前缀的 Session id，两种编码不能混写同一个 Session。
 
 ## Message 行结构
 
@@ -97,6 +98,7 @@ raw 行数据段超过 10 片（payload JSON 超过约 100 万字符）时，编
 `decodeMessage(row)` 逐层校验，任何不一致都会抛错并中止恢复：
 
 1. 行身份：`meta.harness.codec === 'dsh/v1'`、`seq - 1` 为非负安全整数、`id === 'hmsg-' + (seq - 1)`、`parts` 是数组；
+   - 行缺少 `dsh/v1` 元数据时按「外部行」处理：报 `Invalid runtime message identity` 并提示同一云端 Session 还有其他写入方（见「云端 Session 命名空间」），不再误报为 `skip_extract` 丢失；
 2. 编码一致性：projected 行首个数据段位置必须大于 0；raw 行首个数据段位置必须为 0；
 3. 数据段形状：每段 `type === 'data'`、`data.kind === 'custom'`、`data.content` 为字符串，拼接后 JSON 可解析；
 4. 事件身份：`payload.type === meta.harness.type` 且 `payload.seq === seq - 1`；

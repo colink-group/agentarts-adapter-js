@@ -197,16 +197,113 @@ test('pushMessages creates the session then posts parts-shaped messages', async 
 
     assert.equal(stub.requests.length, 2)
     assert.equal(stub.requests[0].url, '/v1/core/spaces/space-1/sessions')
-    assert.deepEqual(stub.requests[0].body, { id: 'session-1', actor_id: 'dsh-user', assistant_id: 'dsh' })
+    // The cloud Session lives in this plugin's namespace, never under the bare
+    // DSH session id the runtime session store owns.
+    assert.deepEqual(stub.requests[0].body, {
+      id: 'memory-session-1',
+      meta: { dsh_memory: { codec: 'dsh-memory/v1' } },
+      actor_id: 'dsh-user',
+      assistant_id: 'dsh',
+    })
 
     const push = stub.requests[1]
-    assert.equal(push.url, '/v1/core/spaces/space-1/sessions/session-1/messages')
+    assert.equal(push.url, '/v1/core/spaces/space-1/sessions/memory-session-1/messages')
     assert.equal(push.body.is_force_extract, true)
-    assert.equal(push.body.idempotency_key, 'session-1')
+    assert.equal(push.body.idempotency_key, 'memory-session-1')
     assert.deepEqual(push.body.messages[0], { role: 'user', parts: [{ type: 'text', text: 'hi' }] })
     assert.deepEqual(push.body.messages[1], { role: 'assistant', parts: [{ type: 'text', text: 'hello' }] })
   } finally {
     await stub.close()
+  }
+})
+
+test('the cloud session id never collides with the runtime session store', async () => {
+  const stub = await startStub({ body: { messages: [{ id: 'a' }] } })
+  try {
+    const gateway = gatewayFor(stub.url)
+    await gateway.pushMessages('session-1', [{ role: 'user', content: 'hi' }])
+    const paths = stub.requests.map((request) => request.url)
+    // The runtime session store writes its Session under the bare DSH session
+    // id; this plugin must never address that Session.
+    assert.ok(!paths.includes('/v1/core/spaces/space-1/sessions/session-1/messages'))
+    assert.ok(paths.includes('/v1/core/spaces/space-1/sessions/memory-session-1/messages'))
+  } finally {
+    await stub.close()
+  }
+})
+
+test('a configured prefix moves the cloud session into another namespace', async () => {
+  const stub = await startStub({ body: { messages: [{ id: 'a' }] } })
+  try {
+    await gatewayFor(stub.url, { sessionIdPrefix: 'dsh-mem-' }).pushMessages('session-1', [
+      { role: 'user', content: 'hi' },
+    ])
+    assert.equal(stub.requests[1].url, '/v1/core/spaces/space-1/sessions/dsh-mem-session-1/messages')
+  } finally {
+    await stub.close()
+  }
+})
+
+test('a cloud session id over the AgentArts limit is refused before any request', async () => {
+  const stub = await startStub({ body: { messages: [{ id: 'a' }] } })
+  try {
+    await assert.rejects(
+      gatewayFor(stub.url, { sessionIdPrefix: 'p'.repeat(34) }).pushMessages('a'.repeat(36), [
+        { role: 'user', content: 'hi' },
+      ]),
+      // The error names the usable prefix length for this session id.
+      /at most 28 characters \(configured: 34\)/,
+    )
+    assert.equal(stub.requests.length, 0)
+  } finally {
+    await stub.close()
+  }
+})
+
+test('pushMessages refuses a session the runtime session store owns', async () => {
+  // The runtime store stamps `meta.harness` on the Sessions it owns; appending
+  // to one would mix two message encodings in a single stream.
+  const requests = []
+  const server = createServer((request, response) => {
+    let raw = ''
+    request.on('data', (chunk) => {
+      raw += chunk
+    })
+    request.on('end', () => {
+      requests.push({ method: request.method, url: request.url })
+      const send = (status, body) => {
+        response.writeHead(status, { 'content-type': 'application/json' })
+        response.end(JSON.stringify(body))
+      }
+      if (request.method === 'POST' && request.url === '/v1/core/spaces/space-1/sessions') {
+        send(409, { error_code: 'CONFLICT', error_msg: 'session already exists' })
+        return
+      }
+      if (request.method === 'GET') {
+        send(200, { id: 'session-1', meta: { harness: { storage: 'messages/v1', format: 'dsh/v1' } } })
+        return
+      }
+      send(200, { messages: [{ id: 'a' }] })
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const url = `http://127.0.0.1:${port}`
+  try {
+    await assert.rejects(
+      gatewayFor(url).pushMessages('session-1', [{ role: 'user', content: 'hi' }]),
+      (error) => {
+        assert.ok(error instanceof GatewayError)
+        assert.equal(error.code, 'conflict')
+        assert.match(error.message, /runtime session store/)
+        assert.match(error.message, /sessionIdPrefix/)
+        return true
+      },
+    )
+    // The refusal must happen before a single message row is written.
+    assert.ok(!requests.some((request) => request.url.endsWith('/messages')))
+  } finally {
+    await new Promise((resolve) => server.close(() => resolve()))
   }
 })
 

@@ -159,6 +159,7 @@ function applyStatusCommand(ctx, config, readiness, gateway) {
         `space: ${config.spaceId === '' ? '(not set)' : config.spaceId} · region: ${config.region} · actor: ${config.actorId}`,
         `status: ${readiness.ok ? 'ready' : `inactive — ${readiness.reason ?? 'not configured'}`}`,
         `endpoint: ${gateway.baseUrl}`,
+        `session namespace: ${config.sessionIdPrefix}<dsh-session-id>`,
         'help: /agentarts help — what this plugin can and cannot do',
       ]
       return { kind: 'success', text: lines.join('\n') }
@@ -206,6 +207,8 @@ function describeCapabilities(config, readiness) {
     ...recallLines,
     '  · every cloud failure degrades silently (recall skips, capture logs a warning); a conversation is never blocked',
     `  · capture (${capture}): after a session ends, its dialogue turns are pushed for platform-side extraction`,
+    `  · cloud sessions live in this plugin's own namespace (${config.sessionIdPrefix}<dsh-session-id>),`,
+    '    so the runtime session store (dsh-agentarts-session-persistence) can keep its own sessions in the same Space',
     '',
     `agent tools (${tools})`,
     '  · huawei_memory_search(query, top_k?, strategy_type?) — semantic search over the space',
