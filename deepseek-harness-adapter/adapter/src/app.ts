@@ -3,16 +3,17 @@ import { createAguiProtocol } from '@agentarts/dsh-agentarts-agui'
 import type { AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import { prepareHostedHarness } from './hosted.js'
 import { createProtocolOptions, readProtocolAuthMode } from './protocol-options.js'
+import type { PlatformSessionPolicy } from './protocol-options.js'
 import type { HarnessRunner } from './runner.js'
 export { createHarnessApp } from './hosted.js'
 
-type HostedConfig = Parameters<typeof prepareHostedHarness>[1]
+type HostedConfig = Parameters<typeof prepareHostedHarness>[1] & { platformSessions?: PlatformSessionPolicy }
 
-function configureStandaloneProtocols(app: AgentArtsRuntimeApp, runner: HarnessRunner, mainPort: number) {
+function configureStandaloneProtocols(app: AgentArtsRuntimeApp, runner: HarnessRunner, mainPort: number, policy?: PlatformSessionPolicy) {
     const env = process.env
     const mode = readProtocolAuthMode(env)
     if (mode === 'bearer_token' && !env.AGENTARTS_PROTOCOL_TOKEN && !env.AGENTARTS_PROTOCOL_PUBLIC_ORIGIN && !env.AGENTARTS_PROTOCOL_STORAGE_DIR) return
-    const options = createProtocolOptions(runner, env, mode)
+    const options = createProtocolOptions(runner, env, mode, policy)
     const publicBase = env.AGENTARTS_PROTOCOL_PUBLIC_ORIGIN || 'http://127.0.0.1:' + mainPort
     app.use(createAguiProtocol(options))
     mountHostedA2a(app, options, publicBase)
@@ -20,7 +21,7 @@ function configureStandaloneProtocols(app: AgentArtsRuntimeApp, runner: HarnessR
 
 export function startHostedHarness(engine: HarnessRunner, config: HostedConfig) {
     const hosted = prepareHostedHarness(engine, config)
-    configureStandaloneProtocols(hosted.app, hosted.runner, config.port)
+    configureStandaloneProtocols(hosted.app, hosted.runner, config.port, config.platformSessions)
     const main = hosted.listen()
     const stop = () => {
         process.off('SIGTERM', onSignal)

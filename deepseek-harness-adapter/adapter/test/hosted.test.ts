@@ -432,3 +432,43 @@ it.each(['HTTP', 'WebSocket'])('bootstraps deployment credentials from the first
         await rm(dir, { recursive: true, force: true })
     }
 })
+
+it('checks platform ownership and separates DSH keys for identical protocol IDs', async () => {
+    const keys: string[] = []
+    const runner: HarnessRunner = {
+        ready: true,
+        async start() {},
+        async dispose() {},
+        async runTurn(request) {
+            keys.push(request.sessionId)
+            return { events: (async function* () {})(), cancel() {},
+                result: Promise.resolve({ ok: true, sessionId: request.sessionId, output: 'ok', stopReason: 'end_turn', error: null }) }
+        },
+    }
+    const principal = { tenantId: 'tenant', subject: 'alice' }
+    const signal = new AbortController().signal
+    const header = 'x-hw-agentarts-session-id'
+    const owns = vi.fn(async (_principal, id) => id === 'a' || id === 'b')
+    const options = createProtocolOptions(runner, {}, 'trusted_gateway', { owns, allowBrowserHeader: true })
+    const context = vi.spyOn(AgentArtsRuntimeContext, 'getSessionId')
+    try {
+        expect(options.extraAllowedHeaders).toEqual([header])
+        expect(createProtocolOptions(runner, {}).resolveSessionScope).toBeUndefined()
+        const resolve = options.resolveSessionScope!
+        await expect(resolve({ headers: {}, signal }, principal)).resolves.toBeUndefined()
+        context.mockReturnValue('foreign')
+        await expect(resolve({ headers: { [header]: 'a' }, signal }, principal)).rejects.toThrow()
+        expect(owns).not.toHaveBeenCalled()
+        await expect(resolve({ headers: { [header]: 'foreign' }, signal }, principal)).rejects.toThrow()
+        expect(owns).toHaveBeenCalledWith(principal, 'foreign', signal)
+        for (const id of ['a', 'b', 'a']) {
+            context.mockReturnValue(id)
+            await expect(resolve({ headers: { [header]: id }, signal }, principal)).resolves.toBe(id)
+            await options.executeTurn('a2a', principal, 'same', 'hi', signal, () => {})
+        }
+        expect(keys[0]).not.toBe(keys[1])
+        expect(keys[0]).toBe(keys[2])
+    } finally {
+        context.mockRestore()
+    }
+})

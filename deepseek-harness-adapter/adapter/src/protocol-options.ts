@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { AgentArtsRuntimeContext, FileProtocolStorage, type ProtocolAuthenticator } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { AgentArtsRuntimeContext, FileProtocolStorage, type ProtocolAuthenticator, type ProtocolSessionOptions, type ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ExecuteProtocolTurn } from '@agentarts/harness-dsh-shared'
 import type { HarnessEvent, HarnessRunner } from './runner.js'
 
@@ -34,22 +34,41 @@ export function createManagedChatAuthenticator(env: NodeJS.ProcessEnv): Protocol
     return createProtocolAuthenticator(env, readProtocolAuthMode(env, key))
 }
 
-export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.ProcessEnv, authMode = readProtocolAuthMode(env)) {
+export interface PlatformSessionPolicy {
+    owns(principal: ExecutionPrincipal, id: string, signal: AbortSignal): boolean | Promise<boolean>
+    allowBrowserHeader?: boolean
+}
+
+export function createProtocolOptions(runner: HarnessRunner, env: NodeJS.ProcessEnv, authMode = readProtocolAuthMode(env), policy?: PlatformSessionPolicy) {
     const authenticate = createProtocolAuthenticator(env, authMode)
     const key = env.AGENTARTS_PROTOCOL_STORAGE_KEY
     if (key !== undefined && !/^[\da-f]{64}$/i.test(key)) throw new Error('Invalid AGENTARTS_PROTOCOL_STORAGE_KEY')
     const storage = new FileProtocolStorage(env.AGENTARTS_PROTOCOL_STORAGE_DIR ?? '.agentarts-protocol',
         key ? { encryptionKey: Buffer.from(key, 'hex') } : {})
     const allowedOrigins = env.AGENTARTS_PROTOCOL_ORIGINS?.split(',').map(value => value.trim()).filter(Boolean)
+    const header = 'x-hw-agentarts-session-id'
+    const sessions: ProtocolSessionOptions = policy ? {
+        extraAllowedHeaders: policy.allowBrowserHeader ? [header] : [],
+        async resolveSessionScope({ headers, signal }, principal) {
+            const id = headers[header]
+            if (id === undefined) return undefined
+            if (typeof id !== 'string' || !id || id.includes(',') || id !== AgentArtsRuntimeContext.getSessionId()
+                || !await policy.owns(principal, id, signal)) throw new Error('Invalid platform session')
+            return id
+        },
+    } : {}
     const execute: ExecuteProtocolTurn = (protocol, principal, id, prompt, signal, publish) => {
         // Keep protocol conversations separate even when threadId and contextId
         // coincide. The same key also identifies a headerless DSH archive on restart.
+        const platform = policy && AgentArtsRuntimeContext.getSessionId()
         const sessionId = createHash('sha256')
-            .update(JSON.stringify([protocol, principal.tenantId, principal.subject, id]))
+            .update(JSON.stringify(platform
+                ? ['platform', principal.tenantId, principal.subject, platform]
+                : [protocol, principal.tenantId, principal.subject, id]))
             .digest('hex')
         return executeTurn(runner, sessionId, prompt, signal, publish)
     }
-    return { authenticate, storage, allowedOrigins, executeTurn: execute }
+    return { ...sessions, authenticate, storage, allowedOrigins, executeTurn: execute }
 }
 
 export type ProtocolOptions = ReturnType<typeof createProtocolOptions>

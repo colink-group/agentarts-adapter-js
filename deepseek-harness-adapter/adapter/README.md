@@ -106,6 +106,10 @@ A2A 的会话使用认证身份与 contextId 定位。断开订阅后可查询�
 
 Managed Chat 使用 `x-hw-agentarts-session-id` 作为 DSH 存档 ID。A2A 和 AG-UI 带此头时也使用原值。调用方应当在同一会话中持续发送相同的头，并为独立会话分配不同的 ID。网关负责校验平台会话的归属。
 
+独立宿主可向 `startHostedHarness` 传入 `platformSessions`。启用后，`owns(principal, id, signal)` 必须通过可信服务校验会话归属。当前内置认证使用部署级主体，多用户部署还需由网关校验真实用户身份和会话归属。请为每个独立的 DSH 存档分配唯一的平台 ID。相同平台 ID 会指向同一个 DSH 存档。
+
+默认仅由网关注入会话头。需要浏览器直传时，将 `platformSessions.allowBrowserHeader` 设为 `true` 并配置 `AGENTARTS_PROTOCOL_ORIGINS`。未配置 `platformSessions` 时保留原有行为。
+
 A2A 和 AG-UI 省略该头时，Adapter 对以下数组做 `JSON.stringify`，按 UTF-8 计算 SHA-256，使用小写十六进制摘要作为 DSH ID。
 
 | 协议 | 摘要输入 |
