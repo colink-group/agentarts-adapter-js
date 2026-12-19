@@ -84,6 +84,10 @@ The adapter forwards these values to the DSH child through
 | `PROJECT_ASSISTANT_WORKSPACE` | `project-assistant` | Workspace subdirectory for internal session `cwd`s. |
 | `PROJECT_ASSISTANT_SESSION_PREFIX` | `project-assistant` | Internal DSH session ID prefix. |
 
+v2 machine mode instead reads `<DSH_AGENT_CWD>/.aa-v2/config.json`; its
+`aaApiKey` is the same deployment AA API key used by the machine ingress, not
+a separate per-install token.
+
 Example AgentArts runtime environment:
 
 ```text
@@ -134,12 +138,42 @@ Internal sessions receive only their role tools. Their user messages carry a
 short role prefix; CCE supplies the business prompt (router card, assignment,
 etc.).
 
+## v2 machine mode
+
+When `<DSH_AGENT_CWD>/.aa-v2/config.json` exists, external DSH sessions enter
+the v2 machine path. The file is deployment configuration and is not stored in
+this repository or image. It contains `appServiceUrl`, `aaApiKey`, an optional
+`aaInstanceId`, and an optional `requestTimeoutMs`.
+
+The v2 path registers:
+
+- the fixed native `reply` tool (`sourceEventId` + `message`), whose `from`
+  target is read from the server-written event target file;
+- tools discovered from `POST {appServiceUrl}/mcp` through a small stateless
+  JSON-RPC client (`initialize` / `tools/list` / `tools/call`). Every request
+  carries Bearer `aaApiKey` and `X-AA-Instance-Id`; tool calls send
+  `_meta.sourceEventId`;
+- a short v2 system-prompt section. `reply` is deliberately not included in
+  the MCP tool list, and normal MCP tool results do not pass through `reply`.
+
+The AA machine ingress writes `.aa-v2/current-batch.json` and per-event
+`.aa-v2/events/<sha256(sourceEventId)>.json` files before the turn starts. The
+MCP tools are registered during `agent/created` before the first prompt.
+
+Current limits: tool calls use the first source event of the current machine
+batch, MCP tools are only registered when that batch file exists, and the MCP
+SDK is not used as a dependency. The page/configuration backend and a full
+target-to-session binder remain outside this plugin.
+
 ## Status
 
-The plugin side is ready. The CCE endpoint is intentionally still a generic
-HTTP bridge: it must be implemented after the Inbox/Outbox design is reviewed.
-Without `PROJECT_ASSISTANT_CCE_URL`, the plugin loads but role-tool calls fail
-with a clear "bridge disabled" error.
+The v1 CCE HTTP bridge and the v2 machine path are implemented in this plugin.
+v2 has been exercised locally and, on a test scope, against a remote AA runtime
+for machine ingress, fixed `reply`, and the CCE MCP platform tool
+`colink_app_find`. The page/configuration backend, an independent target to
+session binder, selected-connector remote E2E, and real CoLink installation
+are still outside the verified scope. Without `PROJECT_ASSISTANT_CCE_URL`, v1
+role-tool calls fail with a clear "bridge disabled" error.
 
 ## Tests
 

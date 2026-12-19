@@ -63,6 +63,8 @@ export interface MachineDeliveryRequest {
     sessionId: string
     requestId: string
     query: string
+    /** Runs after the session turn lock is taken and before the agent starts. */
+    beforeLaunch?: () => Promise<void> | void
 }
 
 export interface MachineDeliveryReceipt {
@@ -256,12 +258,14 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner): M
         }
     }
 
-    async function startTurn(query: string, ctx: ManagedChatContext, launch: () => Promise<TurnHandle>) {
+    async function startTurn(query: string, ctx: ManagedChatContext, launch: () => Promise<TurnHandle>,
+        beforeLaunch?: () => Promise<void> | void) {
         const key = keyFor(ctx)
         if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
         active.set(key, null)
         let turn: TurnHandle | undefined
         try {
+            if (beforeLaunch) await beforeLaunch()
             turn = await launch()
             const state = await trackTurn(key, ctx, query, turn)
             return { executionDone: state.executionDone, events: events(key, state, ctx, true) }
@@ -406,7 +410,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner): M
                 sessionId: request.sessionId,
                 requestId: request.requestId,
                 query: request.query,
-            }, controller.signal))
+            }, controller.signal), request.beforeLaunch)
             // startTurn() has already durably recorded the user message. The
             // machine delivery contract acknowledges at that point; draining
             // the stream lets the turn execute to completion in the background.

@@ -64,7 +64,7 @@ interface EventTarget {
  * and only then acknowledges the batch.
  *
  * The DSH project-assistant bundle reads the event target files when the model
- * calls its native `project_reply` tool, so the model never supplies `from`.
+ * calls its native `reply` tool, so the model never supplies `from`.
  */
 export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
     managedChat: ManagedChatController): ProtocolRegistration {
@@ -109,23 +109,34 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                     })
                 }
 
-                const now = new Date().toISOString()
-                await Promise.all(batch.events.map(event => writeEventTarget(base, {
-                    sourceEventId: event.sourceEventId,
-                    installationId: batch.installationId,
-                    aaInstanceId: batch.aaInstanceId,
-                    sessionId: batch.sessionId,
-                    batchId: batch.batchId,
-                    target: batch.target,
-                    createdAt: now,
-                })))
-
                 const requestId = `machine:${batch.batchId}`
                 await managedChat.deliver({
                     principal: deploymentPrincipal,
                     sessionId: batch.sessionId,
                     requestId,
                     query: batchQuery(batch),
+                    // Only write the event targets and current batch after
+                    // the session turn lock is taken. A busy 409 must leave
+                    // the active turn's source context untouched.
+                    beforeLaunch: async () => {
+                        const now = new Date().toISOString()
+                        await Promise.all(batch.events.map(event => writeEventTarget(base, {
+                            sourceEventId: event.sourceEventId,
+                            installationId: batch.installationId,
+                            aaInstanceId: batch.aaInstanceId,
+                            sessionId: batch.sessionId,
+                            batchId: batch.batchId,
+                            target: batch.target,
+                            createdAt: now,
+                        })))
+                        await writeJson(join(base, 'current-batch.json'), {
+                            batchId: batch.batchId,
+                            installationId: batch.installationId,
+                            aaInstanceId: batch.aaInstanceId,
+                            sourceEventIds: batch.events.map(event => event.sourceEventId),
+                            updatedAt: now,
+                        })
+                    },
                 })
 
                 const record: AcceptedBatch = {

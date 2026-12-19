@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -111,7 +112,7 @@ test('works without a webServer service and reports a missing bridge', () => {
   assert.ok(warnings.some((warning) => /PROJECT_ASSISTANT_CCE_URL/.test(warning)))
 })
 
-test('v2 mode registers reply instead of the v1 dispatch tool', () => {
+test('v2 mode registers reply instead of the v1 dispatch tool', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'project-assistant-index-v2-'))
   mkdirSync(join(dir, '.aa-v2'), { recursive: true })
   writeFileSync(join(dir, '.aa-v2', 'config.json'), JSON.stringify({
@@ -125,7 +126,7 @@ test('v2 mode registers reply instead of the v1 dispatch tool', () => {
     const previous = process.env.DSH_AGENT_CWD
     process.env.DSH_AGENT_CWD = dir
     try {
-      created({ agent: external.agent })
+      await created({ agent: external.agent })
     } finally {
       if (previous === undefined) delete process.env.DSH_AGENT_CWD
       else process.env.DSH_AGENT_CWD = previous
@@ -135,6 +136,80 @@ test('v2 mode registers reply instead of the v1 dispatch tool', () => {
     assert.equal(external.sections[0].name, 'project-assistant/v2')
     assert.match(external.sections[0].text, /reply/)
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v2 mode registers CCE MCP tools and injects the current source event', async () => {
+  const requests = []
+  const server = createServer((req, res) => {
+    let text = ''
+    req.on('data', (chunk) => { text += chunk })
+    req.on('end', () => {
+      const body = JSON.parse(text)
+      requests.push({ headers: req.headers, method: body.method, body })
+      let result
+      if (body.method === 'initialize') {
+        result = { protocolVersion: '2025-06-18', capabilities: { tools: {} },
+          serverInfo: { name: 'fake-cce', version: '0.1.0' } }
+      } else if (body.method === 'tools/list') {
+        result = { tools: [{
+          name: 'colink_app_find',
+          description: 'Find apps',
+          inputSchema: { type: 'object', properties: { query: { type: 'string' } },
+            additionalProperties: false },
+        }] }
+      } else if (body.method === 'tools/call') {
+        result = { content: [{ type: 'text', text: 'found' }] }
+      } else {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id ?? null,
+          error: { code: -32601, message: 'method not found' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }))
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-index-mcp-'))
+  mkdirSync(join(dir, '.aa-v2'), { recursive: true })
+  writeFileSync(join(dir, '.aa-v2', 'config.json'), JSON.stringify({
+    appServiceUrl: `http://127.0.0.1:${server.address().port}`,
+    aaApiKey: 'aa-key',
+    aaInstanceId: 'aa-instance',
+  }))
+  writeFileSync(join(dir, '.aa-v2', 'current-batch.json'), JSON.stringify({
+    batchId: 'batch-1',
+    sourceEventIds: ['event-1'],
+    aaInstanceId: 'aa-instance',
+  }))
+  try {
+    const { listeners } = applyTo({ DSH_AGENT_CWD: dir })
+    const created = listeners.get('agent/created')
+    const external = fakeAgent('external-session')
+    const previous = process.env.DSH_AGENT_CWD
+    process.env.DSH_AGENT_CWD = dir
+    try {
+      await created({ agent: external.agent })
+    } finally {
+      if (previous === undefined) delete process.env.DSH_AGENT_CWD
+      else process.env.DSH_AGENT_CWD = previous
+    }
+    assert.deepEqual(external.registered.map((tool) => tool.name), ['reply', 'colink_app_find'])
+    const tool = external.registered.find((item) => item.name === 'colink_app_find')
+    const result = await tool.execute({ query: 'needle' }, {})
+    assert.deepEqual(result, { content: [{ type: 'text', text: 'found' }] })
+    const list = requests.find((item) => item.method === 'tools/list')
+    assert.equal(list.body.params._meta.sourceEventId, 'event-1')
+    const call = requests.find((item) => item.method === 'tools/call')
+    assert.equal(call.headers.authorization, 'Bearer aa-key')
+    assert.equal(call.headers['x-aa-instance-id'], 'aa-instance')
+    assert.equal(call.body.params.name, 'colink_app_find')
+    assert.deepEqual(call.body.params.arguments, { query: 'needle' })
+    assert.equal(call.body.params._meta.sourceEventId, 'event-1')
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
     rmSync(dir, { recursive: true, force: true })
   }
 })

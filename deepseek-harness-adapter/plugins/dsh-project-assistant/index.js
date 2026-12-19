@@ -14,7 +14,10 @@
 
 import { CceBridge } from './src/bridge.js'
 import { resolveConfig } from './src/config.js'
+import { readCurrentBatch } from './src/current-batch.js'
 import { createLogger } from './src/log.js'
+import { createMcpClient } from './src/mcp-client.js'
+import { createMcpToolDefinitions } from './src/mcp-tools.js'
 import { ENTRY_GUIDANCE, V2_ENTRY_GUIDANCE } from './src/prompts.js'
 import { createReplyTool } from './src/reply-tool.js'
 import { ProjectSessions } from './src/sessions.js'
@@ -33,6 +36,58 @@ function isInternalSession(agentId, prefix) {
 
 function isDuplicateToolError(error) {
   return /already registered/i.test(String(error?.message ?? error))
+}
+
+/**
+ * Discover the CCE MCP tool catalogue for the admitted machine batch and
+ * register it on the external DSH session. MCP discovery is best-effort: the
+ * fixed reply tool must remain available even when CCE is temporarily down.
+ */
+async function registerMcpTools({ agent, v2, log, signal }) {
+  const baseDir = process.env.DSH_AGENT_CWD || process.cwd()
+  let batch
+  try {
+    batch = await readCurrentBatch(baseDir)
+  } catch (error) {
+    log.warn(`v2 MCP source context unreadable: ${error?.message ?? error}`)
+    return
+  }
+  if (!batch) {
+    log.info('v2 MCP tools skipped: no current machine batch')
+    return
+  }
+  const aaInstanceId = v2.aaInstanceId ?? batch.aaInstanceId
+  if (!aaInstanceId) {
+    log.warn('v2 MCP tools skipped: AA instance id is missing')
+    return
+  }
+  const client = createMcpClient({ ...v2, aaInstanceId })
+  let tools
+  try {
+    tools = await client.listTools({ sourceEventId: batch.sourceEventId, signal })
+  } catch (error) {
+    log.warn(`v2 MCP tools unavailable: ${error?.message ?? error}`)
+    return
+  }
+  let definitions
+  try {
+    definitions = createMcpToolDefinitions({ tools, client, baseDir })
+  } catch (error) {
+    log.warn(`v2 MCP tools could not be defined: ${error?.message ?? error}`)
+    return
+  }
+  let registered = 0
+  for (const definition of definitions) {
+    try {
+      agent.ctx.tools.register(definition)
+      registered += 1
+    } catch (error) {
+      if (!isDuplicateToolError(error)) {
+        log.warn(`v2 MCP tool ${definition.name} was not registered: ${error?.message ?? error}`)
+      }
+    }
+  }
+  log.info(`v2 MCP tools registered: ${registered}/${tools.length}`)
 }
 
 /**
@@ -85,7 +140,7 @@ export function apply(ctx) {
     log: (message) => log.warn(message),
   })
 
-  ctx.on('agent/created', ({ agent }) => {
+  ctx.on('agent/created', async ({ agent, signal }) => {
     if (!agent?.ctx || typeof agent.ctx.tools?.register !== 'function') return
     if (isInternalSession(agent.id, config.sessionPrefix)) return
 
@@ -115,6 +170,7 @@ export function apply(ctx) {
       } catch (error) {
         log.warn(`注册 v2 入口提示失败（${String(agent.id)}）：${error?.message ?? error}`)
       }
+      await registerMcpTools({ agent, v2, log, signal })
       return
     }
     if (v2.error) log.warn(`v2 config ignored: ${v2.error}`)

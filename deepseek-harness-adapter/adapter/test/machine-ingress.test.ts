@@ -134,6 +134,12 @@ it('commits a batch into the Managed Chat conversation and records the server-si
         aaInstanceId: 'aa-instance-1',
         target: { role: 'channel_router', key: { channelId: 'channel-1' } },
     })
+    const currentBatch = JSON.parse(await readFile(
+        join(runner.runtime.config.workspaceCwd, '.aa-v2', 'current-batch.json'), 'utf8'))
+    expect(currentBatch).toMatchObject({
+        batchId: 'batch-1',
+        sourceEventIds: ['source-event-1'],
+    })
 })
 
 it('deduplicates an acknowledged batch and returns busy while a turn is active', async () => {
@@ -153,6 +159,13 @@ it('deduplicates an acknowledged batch and returns busy while a turn is active',
     expect(busy.status).toBe(409)
     await busy.text()
     expect(turn.run).toHaveBeenCalledOnce()
+    // The rejected busy batch must not replace the active turn's source context.
+    const currentBatch = JSON.parse(await readFile(
+        join(runner.runtime.config.workspaceCwd, '.aa-v2', 'current-batch.json'), 'utf8'))
+    expect(currentBatch).toMatchObject({
+        batchId: 'batch-1',
+        sourceEventIds: ['source-event-1'],
+    })
 
     turn.finish('done')
     await vi.waitFor(async () => {
