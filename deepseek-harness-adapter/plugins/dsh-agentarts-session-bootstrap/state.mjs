@@ -68,10 +68,17 @@ export class BootstrapState {
     constructor(directory, root, legacy) {
         this.directory = directory
         this.legacy = legacy
-        for (const name of ['locks', 'pending', 'quarantine']) {
-            mkdirSync(join(directory, name), { recursive: true, mode: 0o700 })
-        }
+        this.ensureDirectories()
         if (root) this.root = realpathSync(root)
+    }
+
+    // A late SFS mount can hide directories created at process start. Recreate
+    // the state layout before each operation instead of assuming boot-time
+    // visibility.
+    ensureDirectories() {
+        for (const name of ['locks', 'pending', 'quarantine']) {
+            mkdirSync(join(this.directory, name), { recursive: true, mode: 0o700 })
+        }
     }
 
     pendingPath(id) {
@@ -79,6 +86,7 @@ export class BootstrapState {
     }
 
     pending(id) {
+        this.ensureDirectories()
         // Old markers were not store-scoped. They cannot authorize a move.
         if (this.legacy && readMarker(join(this.legacy, hash(id) + '.json')) !== undefined) throw incomplete()
         const marker = readMarker(this.pendingPath(id))
@@ -88,6 +96,7 @@ export class BootstrapState {
 
     /** Claim before the first stat, including for check-only requests and retries. */
     async exclusive(id, run) {
+        this.ensureDirectories()
         // Use only SQLite's OS-backed writer lock. No session data is stored
         // here. Keep the file in place so all contenders lock the same inode.
         const lock = new DatabaseSync(join(this.directory, 'locks', hash(id) + '.sqlite'), { timeout: 0 })
@@ -107,6 +116,7 @@ export class BootstrapState {
     }
 
     begin(id, cwd, attempt) {
+        this.ensureDirectories()
         if (this.pending(id)) throw incomplete()
         writeAtomic(this.pendingPath(id), { sessionId: id, cwd, attempt })
     }
@@ -114,12 +124,14 @@ export class BootstrapState {
     // An absent marker is the only completed state. Never expire a pending
     // claim by age, or let a late completion clear another attempt's record.
     finish(id, attempt) {
+        this.ensureDirectories()
         if (!attempt || this.pending(id)?.attempt !== attempt) throw incomplete()
         rmSync(this.pendingPath(id))
     }
 
     /** Save the factory's identity before startup listeners can publish the log. */
     remember(id, attempt, header, snapshot) {
+        this.ensureDirectories()
         const pending = this.pending(id)
         if (pending?.attempt !== attempt || header.id !== id || header.cwd !== pending.cwd ||
             !Number.isSafeInteger(header.createdAt) || header.createdAt < 0 ||
@@ -146,6 +158,7 @@ export class BootstrapState {
     }
 
     async recover(persistence, pending, snapshot) {
+        this.ensureDirectories()
         const { sessionId: id, attempt } = pending
         if (snapshot !== undefined) {
             const archive = this.identify(pending, snapshot)

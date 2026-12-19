@@ -1,0 +1,279 @@
+/**
+ * Model-facing tools.
+ *
+ * The six role tools keep the project assistant's established names and
+ * argument shapes, but their execution is a thin bridge: validate the local
+ * shape, POST to CCE, and return CCE's JSON object. No ledger, draft desk,
+ * inbox, outbox, timer, or CoLink state is kept here.
+ *
+ * @module dsh-project-assistant/tools
+ */
+
+export const ENTRY_TOOL_NAME = 'project_assistant_dispatch'
+
+export const ROLE_TOOL_NAMES = Object.freeze({
+  router: Object.freeze(['router_decide', 'router_unfinished']),
+  worker: Object.freeze(['worker_report', 'worker_reply_draft', 'worker_remember', 'worker_handback']),
+})
+
+export const REPORT_STATES = Object.freeze([
+  'progress',
+  'waiting',
+  'ready',
+  'blocked',
+  'failed',
+  'dropped',
+])
+
+function jsonTool({ name, description, parameters, run }) {
+  return {
+    name,
+    description,
+    parameters,
+    output: {
+      schema: { type: 'object' },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(args, exec) {
+      const value = await run(args, exec)
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(`工具 ${name} 必须返回一个 JSON 对象`)
+      }
+      return JSON.parse(JSON.stringify(value))
+    },
+  }
+}
+
+function recordOf(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {}
+}
+
+function textOf(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function requireText(value, field, message) {
+  if (!textOf(value)) throw new Error(message ?? `${field} 不能为空`)
+  return value
+}
+
+function requireTicket(binding, toolName) {
+  if (!textOf(binding?.ticketId)) {
+    throw new Error(`没有工单上下文：${toolName} 只能在某个工单的会话里调`)
+  }
+  return binding.ticketId
+}
+
+function roleToolsFor({ bridge, getContext, record }) {
+  const call = async (tool, args, exec) => {
+    const binding = recordOf(getContext())
+    const response = await bridge.call(tool, args, binding, exec?.signal)
+    record?.({ tool, args, response })
+    return response
+  }
+
+  return [
+    jsonTool({
+      name: 'router_decide',
+      description:
+        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement）/ attach / stop / ignore；项目级 router：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。判不清就调 router_unfinished。一次只判这一批。',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['accept', 'attach', 'stop', 'ignore', 'delegate'], description: '结论' },
+          title: { type: 'string', description: 'accept 时必填：一句话说清这件事（≤160 字）' },
+          scope: { type: 'string', description: 'accept 时必填：这次授权干到哪儿为止（≤1500 字）' },
+          acknowledgement: { type: 'string', description: 'accept 时给提问者的回执（≤100 词）' },
+          channelId: { type: 'string', description: 'delegate 时必填：交给哪个频道级 router' },
+          channelName: { type: 'string', description: '频道展示名（可选）' },
+          ticketId: { type: 'string', description: 'attach / stop 时指向那张工单' },
+          rules: { type: 'array', items: { type: 'string' }, description: '命中的规则名' },
+          note: { type: 'string', description: '给人看的路由理由（≤30 词）' },
+        },
+        required: ['kind'],
+      },
+      run: (args, exec) => {
+        const value = recordOf(args)
+        const kind = textOf(value.kind)
+        if (!['accept', 'attach', 'stop', 'ignore', 'delegate'].includes(kind)) {
+          throw new Error('kind 只能是 accept / attach / stop / ignore / delegate')
+        }
+        const binding = recordOf(getContext())
+        const route = textOf(binding.route)
+        if (kind === 'accept' && route === 'project') {
+          throw new Error('项目级 router 不能 accept：必须 delegate 给频道级 router')
+        }
+        if (kind === 'delegate' && route && route !== 'project') {
+          throw new Error('只有项目级 router 能 delegate')
+        }
+        if (kind === 'delegate' && !textOf(value.channelId)) throw new Error('delegate 必须带 channelId')
+        if (kind === 'accept') {
+          requireText(value.title, 'title', 'accept 必须带 title')
+          requireText(value.scope, 'scope', 'accept 必须带 scope（这次授权干到哪儿为止）')
+        }
+        return call('router_decide', value, exec)
+      },
+    }),
+    jsonTool({
+      name: 'router_unfinished',
+      description: '这批判不清、缺信息，或者根本不该由你说。记「未完成」，由 CCE 重新排队（不假装判过）。',
+      parameters: {
+        type: 'object',
+        properties: { reason: { type: 'string' } },
+        required: ['reason'],
+      },
+      run: (args, exec) => {
+        const value = recordOf(args)
+        requireText(value.reason, 'reason', 'reason 不能为空')
+        return call('router_unfinished', value, exec)
+      },
+    }),
+    jsonTool({
+      name: 'worker_report',
+      description: '报这一步的状态：progress（进展，不外发）/ waiting（等）/ ready（就绪，等人确认）/ blocked（受阻）/ failed（失败）/ dropped（无需处理）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          state: { type: 'string', enum: [...REPORT_STATES] },
+          summary: { type: 'string', description: '≤600 字；progress 只写给自己看' },
+          humanAction: { type: 'string', description: '要人做什么（没有就留空）' },
+        },
+        required: ['state', 'summary'],
+      },
+      run: (args, exec) => {
+        const value = recordOf(args)
+        const binding = recordOf(getContext())
+        requireTicket(binding, 'worker_report')
+        const state = textOf(value.state)
+        if (!REPORT_STATES.includes(state)) throw new Error(`不认识的报告状态：${state || '(空)'}`)
+        requireText(value.summary, 'summary', 'summary 不能为空')
+        return call('worker_report', value, exec)
+      },
+    }),
+    jsonTool({
+      name: 'worker_reply_draft',
+      description:
+        '以触发这条工单的本人名义，通过 CCE 生成一份待本人确认的草稿。生成后仍由触发者在 CoLink 里确认才会发出；你不能替人确认或发送。',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: '对人说的话（≤100 词）' },
+        },
+        required: ['text'],
+      },
+      run: (args, exec) => {
+        const value = recordOf(args)
+        const binding = recordOf(getContext())
+        requireTicket(binding, 'worker_reply_draft')
+        if (binding.senderIsBot === true) {
+          throw new Error('这条工单由机器人触发，不能冒用机器人身份写草稿')
+        }
+        requireText(binding.senderId, 'senderId', '不知道这条工单是谁触发的；不能替别人写草稿')
+        requireText(value.text, 'text', '草稿不能是空的')
+        return call('worker_reply_draft', value, exec)
+      },
+    }),
+    jsonTool({
+      name: 'worker_remember',
+      description: '记一条可复用的事实（谁负责、这条路怎么走、踩过什么坑）。由 CCE 保存，有上限、有出处、人能删；不要记临时状态（那在报告里）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: '一句话（≤240 字），写给下一个 worker 看' },
+          scope: { type: 'string', enum: ['project', 'ticket'], description: 'project：这个项目长期有效；ticket：只对这张单有效' },
+        },
+        required: ['text'],
+      },
+      run: (args, exec) => {
+        const value = recordOf(args)
+        requireText(value.text, 'text', 'text 不能为空')
+        if (value.scope === 'ticket') requireTicket(recordOf(getContext()), 'worker_remember')
+        return call('worker_remember', value, exec)
+      },
+    }),
+    jsonTool({
+      name: 'worker_handback',
+      description: '超出这张工单的授权范围：交回，由 CCE 交给项目级 router 重新分派、频道级 router 重新判。交回不是失败，是守规矩。',
+      parameters: {
+        type: 'object',
+        properties: { reason: { type: 'string' } },
+        required: ['reason'],
+      },
+      run: (args, exec) => {
+        const value = recordOf(args)
+        requireTicket(recordOf(getContext()), 'worker_handback')
+        requireText(value.reason, 'reason', 'reason 不能为空')
+        return call('worker_handback', value, exec)
+      },
+    }),
+  ]
+}
+
+/**
+ * Return the scoped tools for one internal session.
+ *
+ * @param {{
+ *   role: 'router' | 'worker',
+ *   bridge: { call: Function },
+ *   getContext: () => Record<string, unknown>,
+ *   record?: (entry: { tool: string, args: unknown, response: unknown }) => void,
+ * }} options
+ */
+export function createRoleTools({ role, bridge, getContext, record }) {
+  const names = new Set(ROLE_TOOL_NAMES[role] ?? [])
+  return roleToolsFor({ bridge, getContext, record }).filter((tool) => names.has(tool.name))
+}
+
+/**
+ * Return the entry-session tool that fans an event out to an internal session.
+ *
+ * @param {{
+ *   sessions: { dispatch: Function },
+ *   entrySessionId: string,
+ * }} options
+ */
+export function createDispatchTool({ sessions, entrySessionId }) {
+  return jsonTool({
+    name: ENTRY_TOOL_NAME,
+    description:
+      '把一条项目助手事件/任务派给内部 router 或 worker DSH 会话。需要 role、sessionKey 和 prompt；内部会话会通过 CCE 工具提交结果。同一 role + installationId + sessionKey 会复用同一个内部会话。',
+    parameters: {
+      type: 'object',
+      properties: {
+        role: { type: 'string', enum: ['router', 'worker'], description: '内部会话角色' },
+        sessionKey: { type: 'string', description: '稳定的内部会话键，例如 channel-router:<channelId> 或 worker-1' },
+        prompt: { type: 'string', description: '交给内部会话的完整事件/任务正文（CCE 已拼好的卡片或派工文本）' },
+        installationId: { type: 'string', description: '安装 ID（可选）' },
+        context: {
+          type: 'object',
+          description: '工具上下文：route、ticketId、triggerId、senderId、senderIsBot、batchId、routerId、workerId 等',
+          additionalProperties: true,
+        },
+        timeoutMs: { type: 'number', description: '本次内部会话回合的超时时间（可选，默认取部署配置）' },
+      },
+      required: ['role', 'sessionKey', 'prompt'],
+    },
+    run: async (args, exec) => {
+      const value = recordOf(args)
+      const role = textOf(value.role)
+      if (role !== 'router' && role !== 'worker') throw new Error('role 只能是 router 或 worker')
+      const sessionKey = textOf(value.sessionKey)
+      if (!sessionKey) throw new Error('sessionKey 不能为空')
+      const prompt = textOf(value.prompt)
+      if (!prompt) throw new Error('prompt 不能为空')
+      const context = recordOf(value.context)
+      return sessions.dispatch({
+        role,
+        sessionKey,
+        prompt,
+        installationId: textOf(value.installationId) || null,
+        context,
+        entrySessionId,
+        timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : undefined,
+        signal: exec?.signal,
+      })
+    },
+  })
+}
+
+export { jsonTool, requireText, textOf }

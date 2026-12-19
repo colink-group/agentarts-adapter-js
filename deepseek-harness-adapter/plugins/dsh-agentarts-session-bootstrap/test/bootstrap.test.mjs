@@ -659,6 +659,16 @@ describe('bootstrapSession', () => {
         })
     })
 
+    it('recreates state directories after a late mount hides them', async () => {
+        const dir = tempDir()
+        const state = new BootstrapState(join(dir, '.agentarts-session-bootstrap'), undefined, undefined)
+        rmSync(state.directory, { recursive: true, force: true })
+        await expect(state.exclusive('hidden-by-mount', async () => 'locked')).resolves.toBe('locked')
+        for (const name of ['locks', 'pending', 'quarantine']) {
+            expect(existsSync(join(state.directory, name))).toBe(true)
+        }
+    })
+
     it.each([
         ['unsupported version', { v: 2 }],
         ['missing session id', { sessionId: '' }],

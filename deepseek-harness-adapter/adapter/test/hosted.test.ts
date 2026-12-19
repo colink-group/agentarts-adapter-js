@@ -138,7 +138,7 @@ it.each([
         if (allowed) {
             expect(turn).toHaveBeenCalledWith(expect.objectContaining({
                 principal: { tenantId: 'deployment', subject: 'protocol-client' },
-            }), expect.any(AbortSignal))
+            }), expect.any(AbortSignal), expect.any(Function))
             expect(chatBody).toContain('event: chat.final')
             expect(historyBody).toContain('chat gateway auth fixture')
             expect(interruptionBody).toMatchObject({ ok: false, data: { result: { message: 'No active turn' } } })

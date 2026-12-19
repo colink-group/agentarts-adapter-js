@@ -1,0 +1,4 @@
+{
+  "name": "项目助手",
+  "description": "编排 router/worker DSH 会话，并通过 HTTP bridge 把工具调用交给 CCE。"
+}

@@ -1,0 +1,122 @@
+/**
+ * dsh-project-assistant — thin session orchestration for the project assistant.
+ *
+ * What this bundle owns:
+ *   · a dispatch tool for external (entry) DSH sessions;
+ *   · router/worker DSH sessions inside the same runtime instance;
+ *   · the six role tools, forwarded to the CCE HTTP bridge.
+ *
+ * What it deliberately does not own: Inbox / Outbox / Timer, the ticket
+ * ledger, CoLink state, HTTP listeners, or any webServer dependency.
+ *
+ * @module @agentarts/dsh-project-assistant
+ */
+
+import { CceBridge } from './src/bridge.js'
+import { resolveConfig } from './src/config.js'
+import { createLogger } from './src/log.js'
+import { ENTRY_GUIDANCE } from './src/prompts.js'
+import { ProjectSessions } from './src/sessions.js'
+import { createDispatchTool, createRoleTools } from './src/tools.js'
+
+/** Cordis plugin name used by loader diagnostics. */
+export const name = 'dsh-project-assistant'
+
+/** The agent registry is the one service this plugin cannot work without. */
+export const inject = ['agents']
+
+function isInternalSession(agentId, prefix) {
+  return String(agentId ?? '').startsWith(`${prefix}:`)
+}
+
+function isDuplicateToolError(error) {
+  return /already registered/i.test(String(error?.message ?? error))
+}
+
+/**
+ * @param {object} ctx - Cordis plugin context
+ */
+export function apply(ctx) {
+  const config = resolveConfig(process.env)
+  const log = createLogger(ctx, name)
+  if (!config.bridgeUrl) {
+    log.warn(
+      config.bridgeError
+        ?? 'CCE bridge is disabled: PROJECT_ASSISTANT_CCE_URL is not configured',
+    )
+  }
+
+  const bridge = new CceBridge({
+    url: config.bridgeUrl,
+    token: config.bridgeToken,
+    timeoutMs: config.bridgeTimeoutMs,
+    error: config.bridgeError,
+  })
+  const results = new Map()
+
+  const setup = async (agentCtx, binding) => {
+    const definitions = createRoleTools({
+      role: binding.role,
+      bridge,
+      getContext: () => binding,
+      record: (entry) => results.set(binding.key, entry),
+    })
+    for (const definition of definitions) {
+      try {
+        agentCtx.tools.register(definition)
+      } catch (error) {
+        // A live session adopted after a plugin reload already has its scoped
+        // tools. Treat only the duplicate as a no-op; real failures still surface.
+        if (!isDuplicateToolError(error)) throw error
+        log.warn(`tool ${definition.name} is already registered for ${binding.key}`)
+      }
+    }
+  }
+
+  const sessions = new ProjectSessions({
+    ctx,
+    config,
+    setup,
+    resolve: (key) => results.get(key) ?? null,
+    beginTurn: (key) => results.delete(key),
+    onEvict: (key) => results.delete(key),
+    log: (message) => log.warn(message),
+  })
+
+  ctx.on('agent/created', ({ agent }) => {
+    if (!agent?.ctx || typeof agent.ctx.tools?.register !== 'function') return
+    if (isInternalSession(agent.id, config.sessionPrefix)) return
+
+    try {
+      agent.ctx.tools.register(
+        createDispatchTool({ sessions, entrySessionId: String(agent.id) }),
+      )
+      log.info('entry dispatch tool registered')
+    } catch (error) {
+      if (!isDuplicateToolError(error)) {
+        log.warn(`注册入口工具失败（${String(agent.id)}）：${error?.message ?? error}`)
+      }
+      return
+    }
+
+    // Make the entry session aware of the dispatch tool without touching the
+    // role sessions. Some hosts do not expose systemPrompt on agent scopes; the
+    // tool description remains sufficient there.
+    try {
+      const systemPrompt = agent.ctx.get?.('systemPrompt') ?? agent.ctx.systemPrompt
+      if (typeof systemPrompt?.section === 'function' && typeof agent.ctx.effect === 'function') {
+        agent.ctx.effect(
+          () => systemPrompt.section({
+            name: 'project-assistant/entry',
+            order: 200,
+            text: ENTRY_GUIDANCE,
+            interpolate: false,
+          }),
+          `${name}: entry prompt`,
+        )
+      }
+    } catch (error) {
+      log.warn(`注册入口提示失败（${String(agent.id)}）：${error?.message ?? error}`)
+    }
+  })
+}

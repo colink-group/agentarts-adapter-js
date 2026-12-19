@@ -332,6 +332,7 @@ describe('profile rendering', () => {
       '@agentarts/dsh-agentarts-memory',
       '@agentarts/dsh-agentarts-skill',
       '@agentarts/dsh-agentarts-tool-policy',
+      '@agentarts/dsh-project-assistant',
       '@agentarts/dsh-agentarts-browser',
       '@agentarts/dsh-agentarts-knowledge-base',
       'agentarts-instrumentation-dsh',
@@ -342,6 +343,9 @@ describe('profile rendering', () => {
     expect(manifest.dependencies['@agentarts/dsh-agentarts-skill']).toBe('file:./vendor/dsh-agentarts-skill');
     expect(manifest.dependencies['@agentarts/dsh-agentarts-tool-policy']).toBe(
       'file:./vendor/dsh-agentarts-tool-policy',
+    );
+    expect(manifest.dependencies['@agentarts/dsh-project-assistant']).toBe(
+      'file:./vendor/dsh-project-assistant',
     );
     expect(manifest.dependencies['@agentarts/dsh-agentarts-browser']).toBe(
       'file:./vendor/dsh-agentarts-browser',
@@ -365,6 +369,11 @@ describe('profile rendering', () => {
     expect(
       existsSync(
         join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-agentarts-tool-policy', 'index.js'),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        join(rendered.profileDir, 'node_modules', '@agentarts', 'dsh-project-assistant', 'index.js'),
       ),
     ).toBe(true);
     expect(

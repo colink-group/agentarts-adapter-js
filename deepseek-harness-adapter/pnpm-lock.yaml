@@ -322,6 +322,8 @@ importers:
 
   plugins/dsh-agentarts-turn-control: {}
 
+  plugins/dsh-project-assistant: {}
+
   runtime:
     dependencies:
       '@agentarts/harness-dsh-shared':

@@ -12,7 +12,7 @@ pnpm run build
 AGENT_SERVER_PORT=18092 node adapter/dist/main.js
 ```
 
-- `GET /ping` 反映 ACP 握手、恢复和 SDK 容量状态。部署凭证待解析时，`Healthy` 表示已可接收首个推理请求。全局准入上限由 `AGENTRUN_MAX_CONCURRENCY` 设置，默认 15。WS 按在途轮次占用名额。
+- `GET /ping` 反映 ACP 握手、恢复和 SDK 容量状态。部署凭证待解析时，`Healthy` 表示已可接收首个推理请求。启用 `DSH_DATA_LAYOUT=installs` 时 DSH 延迟启动，未启动前 `/ping` 也可返回 `Healthy`；这表示可以接收首个请求，不代表 DSH 已热身。全局准入上限由 `AGENTRUN_MAX_CONCURRENCY` 设置，默认 15。WS 按在途轮次占用名额。
 - Managed Chat 提供 `POST /v1/chat/completions`、`POST /v1/chat/playground`、`POST /v1/chat/interrupt` 和 `GET /v1/chat/history`。这些接口使用 `X-Hw-Agentarts-Session-Id` 定位会话。
 - `/ws` 支持同一连接多轮。文本增量使用 `delta`，工具事件使用 `tool_call` 和 `tool_result`。成功时 `final.text` 是校正后的完整正文，失败时返回一条 `error`。连接断开会取消该连接的当前轮次。
 - 排队期限由 `DSH_ACP_QUEUE_TIMEOUT_MS` 设置，默认 60 秒。执行期限由 `DSH_ACP_PROMPT_TIMEOUT_MS` 设置，默认 10 分钟。取消通知发出 5 秒后仍无回复时，runtime 尝试关闭对应 ACP 会话。关闭 RPC 使用 `DSH_ACP_REQUEST_TIMEOUT_MS`。无法确认关闭时隔离该会话，直到显式关闭成功或 ACP 进程更换。
@@ -20,6 +20,25 @@ AGENT_SERVER_PORT=18092 node adapter/dist/main.js
 
 通过 AgentArts 网关调用时使用 `PREFIX_MATCH`，公网基址为
 `https://{gateway_domain}/runtimes/{runtime_name}/invocations`。调用和恢复示例见 [Managed Chat 对接指南](../docs/DSH-Adapter-Invocation-对接指南.md)。
+
+### 作用域数据布局
+
+设置 `DSH_DATA_LAYOUT=installs` 后，DSH 适配器把一次沙箱运行的数据放到挂载根的 `installs/<scopeID>/` 下（挂载根仍为 `AGENTRUN_DIR`）：
+
+```text
+<mount>/gateway/bindings/<平台会话键>.json     # {installationId, scopeId, scopeKind, updatedAt}
+<mount>/installs/<scopeID>/workspace/          # DSH 默认工作区
+<mount>/installs/<scopeID>/sessions/           # DSH 会话、项目目录、bootstrap 状态
+<mount>/installs/<scopeID>/.agentarts-managed-chat/history/
+```
+
+首条业务请求必须同时携带成对的 `X-CoLink-App-Scope`（UUID）和 `X-CoLink-App-Scope-Kind`（`personal`/`project`/`system`），以及 `X-CoLink-App-Installation`（UUID）或平台会话头（`X-Hw-Agentarts-Session-Id` / `X-CoLink-App-Session`）。缺少或非法时返回 400。沙箱完成绑定后，安装或作用域不同的请求返回 409；`/ping`、`/healthz`、`/manifest.json`、`/commands` 等探活/运维路径不改变绑定。
+
+绑定写入 `gateway/bindings/<平台会话键>.json`。重启后同一平台会话的请求可以不带安装/作用域头恢复到绑定作用域。一个沙箱只固定一个作用域，该沙箱内的 DSH 多个会话（入口、内部 router/worker、不同平台会话）共用同一个会话根；安装 ID 改变不影响作用域数据的落点。scope/installation 头只用于路由和数据落点，不是鉴权依据。
+
+不设置 `DSH_DATA_LAYOUT` 时保持原有的 `<mount>/sessions` 与 `<mount>/.agentarts-managed-chat` 路径。旧路径数据不会迁移，也不会被作用域模式读取。
+
+Managed Chat 在完成请求校验和凭据解析后、启动 DSH 前先发送首帧 `chat.processing_status` 并保持 SSE，避免冷启动期间网关等不到首帧而超时。作用域布局下 session bootstrap 的等待预算为 30 秒（普通布局为 5 秒）。客户端必须按流式读取：首个响应头和 `chat.processing_status` 会先到，真实结果随后以 `chat.delta` / `chat.final` 到达；若 DSH 启动失败，则在已收到 `chat.processing_status` 之后收到 `chat.error`。缺少或无效的 WAT、非法项目目录等校验仍在 SSE 前返回 HTTP 401/502/400。
 
 ### 协议鉴权模式
 
@@ -138,6 +157,8 @@ WebSocket 请求携带 `eventId` 时，adapter 对同一 sessionId 和 eventId �
 创建会话时合并请求级 MCP、单网关配置和部署级 MCP。部署级 MCP 优先于同名请求配置，请求改用其他网关目标时使用请求自身凭据。子进程仅接收部署白名单和 `DSH_ACP_CHILD_ENV` 的显式覆盖，OBS 使用仅含 skills 和 user_bucket 的 metadata。`DSH_ACP_CHILD_ENV` 接受 JSON 对象中的字符串值，JSON 格式错误时启动会报告该变量名。
 
 使用记忆和 OBS 技能前按 [ACP 集成说明](../docs/ACP-INTEGRATION.md) 生成部署 profile。`memory_config.memory_user_id` 可指定记忆 actor，`AGENTARTS_MEMORY_USER_ID` 可以覆盖它。`allowed_tools` 会经 `AGENTARTS_ALLOWED_TOOLS` 透传给 `dsh-agentarts-tool-policy` 插件，在 DSH 进程内以 `tools.restrict({ allow })` 强制执行工具白名单。
+
+项目助手薄插件 `@agentarts/dsh-project-assistant` 随 ACP profile 加载；它只做多会话编排与 CCE 工具桥，不包含 Inbox/Outbox/Timer。CCE bridge 的 `PROJECT_ASSISTANT_*` 配置通过 `DSH_ACP_CHILD_ENV` 注入，详见 [插件说明](../plugins/dsh-project-assistant/README.md)。
 
 ## 验证
 

@@ -1,0 +1,281 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { ProjectSessions } from '../src/sessions.js'
+
+class FakeAgent {
+  constructor(id, gate = null) {
+    this.id = id
+    this.messages = []
+    this.cancelled = null
+    this.gate = gate
+    this.session = {
+      events: [],
+      seq: 0,
+      snapshotEvents: (fromSeq = 0) => this.session.events.slice(fromSeq),
+    }
+    this.ctx = { tools: { register: () => () => {} } }
+  }
+
+  followup(message) {
+    this.messages.push(message)
+    const turn = this.messages.length
+    this.session.events.push({
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'text', text: `answer ${turn}` }] } },
+    })
+    this.session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    this.session.seq = this.session.events.length
+  }
+
+  async whenIdle() {
+    if (this.gate) await this.gate
+  }
+
+  cancel(cause) {
+    this.cancelled = cause
+  }
+}
+
+class FakeAgents {
+  constructor() {
+    this.live = new Map()
+    this.persisted = new Set()
+    this.createCalls = []
+    this.resumeCalls = []
+    this.gate = null
+  }
+
+  async create(options) {
+    this.createCalls.push(options)
+    if (this.live.has(options.sessionId) || this.persisted.has(options.sessionId)) {
+      const error = new Error('session already exists')
+      error.name = 'SessionAlreadyExistsError'
+      throw error
+    }
+    const agent = new FakeAgent(options.sessionId, this.gate)
+    await options.setup?.(agent.ctx)
+    this.live.set(options.sessionId, agent)
+    return {
+      agent,
+      dispose: async () => {
+        this.live.delete(options.sessionId)
+        this.persisted.add(options.sessionId)
+      },
+    }
+  }
+
+  async resume(options) {
+    this.resumeCalls.push(options)
+    if (this.live.has(options.resumeSessionId)) {
+      const error = new Error('session already owned')
+      error.name = 'SessionAlreadyOwnedError'
+      throw error
+    }
+    if (!this.persisted.has(options.resumeSessionId)) {
+      const error = new Error('session not found')
+      error.name = 'SessionNotFoundError'
+      throw error
+    }
+    const agent = new FakeAgent(options.resumeSessionId, this.gate)
+    await options.setup?.(agent.ctx)
+    this.live.set(options.resumeSessionId, agent)
+    return {
+      agent,
+      dispose: async () => {
+        this.live.delete(options.resumeSessionId)
+        this.persisted.add(options.resumeSessionId)
+      },
+    }
+  }
+
+  get(id) {
+    return this.live.get(id)
+  }
+
+  persist(id) {
+    if (this.live.delete(id)) this.persisted.add(id)
+  }
+}
+
+function fixture(t, setup, configOverrides = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-project-assistant-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const agents = new FakeAgents()
+  const results = new Map()
+  const bindings = []
+  const ctx = {
+    agents,
+    get(name) {
+      return name === 'agents' ? agents : undefined
+    },
+  }
+  const sessions = new ProjectSessions({
+    ctx,
+    config: {
+      sessionPrefix: 'project-assistant',
+      workspaceRoot: root,
+      turnTimeoutMs: 5_000,
+      ...configOverrides,
+    },
+    setup: async (_agentCtx, binding) => {
+      bindings.push(binding)
+      await setup?.(binding, results)
+    },
+    resolve: (key) => results.get(key) ?? null,
+    beginTurn: (key) => results.delete(key),
+  })
+  return { root, agents, results, bindings, sessions }
+}
+
+test('creates a deterministic router session and returns the final text', async (t) => {
+  const { agents, bindings, sessions, root } = fixture(t)
+  const result = await sessions.dispatch({
+    role: 'router',
+    sessionKey: 'r1',
+    prompt: '判断这条消息',
+    installationId: 'inst',
+  })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.sessionId, 'project-assistant:router:inst:r1')
+  assert.equal(result.finalText, 'answer 1')
+  assert.equal(agents.createCalls.length, 1)
+  assert.equal(agents.createCalls[0].sessionId, 'project-assistant:router:inst:r1')
+  assert.equal(agents.createCalls[0].meta.cwd, join(root, 'router'))
+  assert.equal(bindings[0].role, 'router')
+  assert.equal(bindings[0].installationId, 'inst')
+
+  const agent = agents.live.get(result.sessionId)
+  assert.equal(agent.messages.length, 1)
+  assert.match(agent.messages[0].content[0].text, /^\[项目助手 · router（installation=inst）\]/)
+  assert.match(agent.messages[0].content[0].text, /判断这条消息/)
+})
+
+test('reuses the same internal session for repeated dispatches', async (t) => {
+  const { agents, sessions } = fixture(t)
+  const first = await sessions.dispatch({ role: 'router', sessionKey: 'r1', prompt: 'one' })
+  const second = await sessions.dispatch({ role: 'router', sessionKey: 'r1', prompt: 'two' })
+  assert.equal(first.finalText, 'answer 1')
+  assert.equal(second.finalText, 'answer 2')
+  assert.equal(agents.createCalls.length, 1)
+  assert.equal(agents.live.get(first.sessionId).messages.length, 2)
+})
+
+test('one runtime instance serves multiple router and worker sessions', async (t) => {
+  const { agents, sessions } = fixture(t)
+  const [router, worker] = await Promise.all([
+    sessions.dispatch({ role: 'router', sessionKey: 'r1', prompt: 'route' }),
+    sessions.dispatch({ role: 'worker', sessionKey: 'w1', prompt: 'work', installationId: 'inst' }),
+  ])
+  assert.equal(router.ok, true)
+  assert.equal(worker.ok, true)
+  assert.equal(router.sessionId, 'project-assistant:router:r1')
+  assert.equal(worker.sessionId, 'project-assistant:worker:inst:w1')
+  assert.notEqual(router.sessionId, worker.sessionId)
+  assert.equal(agents.createCalls.length, 2)
+  assert.equal(agents.live.size, 2)
+})
+
+test('evicts an idle live session to keep the per-process working set bounded', async (t) => {
+  const { agents, sessions } = fixture(t, undefined, { maxLiveSessions: 1 })
+  const first = await sessions.dispatch({ role: 'worker', sessionKey: 'w1', prompt: 'one' })
+  const second = await sessions.dispatch({ role: 'worker', sessionKey: 'w2', prompt: 'two' })
+
+  assert.equal(agents.live.has(first.sessionId), false)
+  assert.equal(agents.persisted.has(first.sessionId), true)
+  assert.equal(agents.live.has(second.sessionId), true)
+  assert.equal(agents.live.size, 1)
+
+  const resumed = await sessions.dispatch({ role: 'worker', sessionKey: 'w1', prompt: 'three' })
+  assert.equal(resumed.ok, true)
+  assert.equal(resumed.finalText, 'answer 1')
+  assert.equal(agents.resumeCalls.length, 1)
+  assert.equal(agents.resumeCalls[0].resumeSessionId, first.sessionId)
+})
+
+test('resumes a persisted internal session instead of recreating it', async (t) => {
+  const { agents, sessions } = fixture(t)
+  const first = await sessions.dispatch({ role: 'worker', sessionKey: 'w1', prompt: 'one' })
+  agents.persist(first.sessionId)
+
+  const second = await sessions.dispatch({ role: 'worker', sessionKey: 'w1', prompt: 'two' })
+  assert.equal(second.ok, true)
+  assert.equal(second.finalText, 'answer 1')
+  assert.equal(agents.resumeCalls.length, 1)
+  assert.equal(agents.resumeCalls[0].resumeSessionId, first.sessionId)
+})
+
+test('a structured tool result is captured for the current turn', async (t) => {
+  const { sessions } = fixture(t, (binding, results) => {
+    results.set(binding.key, { tool: 'router_decide', args: { kind: 'ignore' } })
+  })
+  const result = await sessions.dispatch({ role: 'router', sessionKey: 'r1', prompt: 'judge' })
+  assert.deepEqual(result.result, { tool: 'router_decide', args: { kind: 'ignore' } })
+})
+
+test('context fields do not leak from one turn to the next', async (t) => {
+  const { bindings, sessions } = fixture(t)
+  await sessions.dispatch({
+    role: 'worker',
+    sessionKey: 'w1',
+    prompt: 'first',
+    context: { ticketId: 't1', route: 'channel' },
+  })
+  assert.equal(bindings[0].ticketId, 't1')
+  await sessions.dispatch({
+    role: 'worker',
+    sessionKey: 'w1',
+    prompt: 'second',
+    context: { route: 'channel' },
+  })
+  assert.equal(bindings[0].ticketId, undefined)
+  assert.equal(bindings[0].route, 'channel')
+})
+
+test('a waiting caller does not overwrite the context of a running turn', { timeout: 10_000 }, async (t) => {
+  const { agents, bindings, sessions } = fixture(t)
+  let release
+  agents.gate = new Promise((resolve) => {
+    release = resolve
+  })
+
+  const first = sessions.dispatch({
+    role: 'worker',
+    sessionKey: 'w1',
+    prompt: 'first',
+    context: { ticketId: 't1' },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(bindings[0].ticketId, 't1')
+
+  const second = sessions.dispatch({
+    role: 'worker',
+    sessionKey: 'w1',
+    prompt: 'second',
+    context: { ticketId: 't2' },
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  // The second dispatch is waiting on the first turn and must not have touched
+  // the shared binding yet.
+  assert.equal(bindings[0].ticketId, 't1')
+
+  release()
+  const [firstResult, secondResult] = await Promise.all([first, second])
+  assert.equal(firstResult.ok, true)
+  assert.equal(secondResult.ok, true)
+  assert.equal(bindings[0].ticketId, 't2')
+})
+
+test('reports a missing agents service as a normal turn failure', async () => {
+  const sessions = new ProjectSessions({
+    ctx: {},
+    config: { sessionPrefix: 'project-assistant', workspaceRoot: tmpdir(), turnTimeoutMs: 5_000 },
+  })
+  const result = await sessions.dispatch({ role: 'router', sessionKey: 'r1', prompt: 'x' })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /agents/)
+})

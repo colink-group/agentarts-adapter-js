@@ -1,5 +1,9 @@
 **/node_modules
 **/dist
+# agentarts-instrumentation-dsh 是 vendored release artifact，不参与 workspace 构建；
+# profile 预烘焙需要它的 dist，不能像其他编译产物一样被忽略。
+!deepseek-harness-adapter/plugins/agentarts-instrumentation-dsh/dist
+!deepseek-harness-adapter/plugins/agentarts-instrumentation-dsh/dist/**
 **/.git
 **/.env
 **/*.log

@@ -16,7 +16,11 @@ npx agentarts-adapter prepare-profile
 npx agentarts-adapter start
 ```
 
-部署环境需要 Node.js 24.22.3 至 24.x 或 26.13.1 及以上版本，并安装可执行的 `dsh`（Windows 上为 `dsh.cmd`）。也可以通过 `DSH_ACP_COMMAND` 指定 CLI 路径。两个命令从工作目录或 `DSH_HOME` 使用同一套 DSH 配置，默认目录是工作目录下的 `.dsh`。`prepare-profile` 将四个内置插件装配到 `profiles/acp` 并通过 npm 安装 profile 的依赖。配置好模型和凭据后，`start` 启动适配器，默认监听 `127.0.0.1:18092`。
+部署环境需要 Node.js 24.22.3 至 24.x 或 26.13.1 及以上版本，并安装可执行的 `dsh`（Windows 上为 `dsh.cmd`）。也可以通过 `DSH_ACP_COMMAND` 指定 CLI 路径。两个命令从工作目录或 `DSH_HOME` 使用同一套 DSH 配置，默认目录是工作目录下的 `.dsh`。`prepare-profile` 将内置 Host 插件装配到 `profiles/acp` 并通过 npm 安装 profile 的依赖。配置好模型和凭据后，`start` 启动适配器，默认监听 `127.0.0.1:18092`。
+
+容器镜像在构建时安装 DSH CLI，并预生成 ACP profile 及其 `node_modules`；只要 `DSH_CLOUD_PERF` 不改变，AgentArts 沙箱冷启动时 `materializeProfile` 会按依赖指纹跳过安装，不重新从公网 registry 拉取 DSH 或插件依赖。修改性能插件选择后需要重建镜像。
+
+镜像默认以 Node 26 构建；也可通过 `--build-arg NODE_IMAGE=node:24-slim --build-arg NODE_RUNTIME_IMAGE=node:24-bookworm-slim` 使用 Node 24（已验证）。
 
 发布前可用 `npm install <tarball>` 安装 Actions 下载的 `.tgz`，再运行上述两个 `npx` 命令。
 
@@ -60,4 +64,3 @@ npm stage publish $bootstrapDir.FullName --registry https://registry.npmjs.org/ 
 ## 许可证
 
 本项目使用 Apache-2.0 许可证。
-

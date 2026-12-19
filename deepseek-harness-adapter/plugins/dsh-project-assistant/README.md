@@ -1,0 +1,148 @@
+# dsh-project-assistant
+
+Thin session orchestration for the project assistant. It keeps the DSH
+runtime focused on three jobs:
+
+1. expose a `project_assistant_dispatch` tool to the external entry session;
+2. create/reuse/resume internal router and worker DSH sessions inside the same
+   runtime instance;
+3. forward the six established role tools to a configurable CCE HTTP bridge.
+
+It deliberately does **not** implement Inbox / Outbox / Timer, a ticket
+ledger, CoLink state, HTTP listeners, or a `webServer` dependency. Those remain
+outside AgentArts.
+
+## Multiple DSH sessions per runtime
+
+One AA runtime instance can serve many DSH sessions. The external session is
+the entry point; the plugin owns internal sessions whose IDs are derived from
+`installationId + role + sessionKey`, for example:
+
+```
+project-assistant:router:<installationId>:<routerId>
+project-assistant:worker:<installationId>:<workerId>
+```
+
+The same key reuses the same DSH session. A persisted session is resumed after
+the live handle is gone. The plugin keeps no durable business state; CCE is the
+source of truth.
+
+For a deployment with many active users, AgentArts runs many sandboxes: one
+runtime is one deployment, and a platform session ID selects a sandbox. Spread
+traffic across platform session IDs (for example per active conversation or
+per user shard); do not put all users behind one global platform session ID.
+Within each sandbox the plugin keeps at most
+`PROJECT_ASSISTANT_MAX_LIVE_SESSIONS` idle live internal sessions and evicts
+the least-recently-used idle handle; active turns are never evicted. Evicted
+sessions are resumed from disk on the next dispatch.
+
+DSH internal history is an optimization, not the source of truth. Without a
+shared SFS, a recreated sandbox starts with fresh internal sessions; CCE must
+be able to rebuild the prompt/context it sends, and the CCE bridge must itself
+scale horizontally (stateless pods, MySQL-backed Inbox/Outbox).
+
+## Tools
+
+Entry session:
+
+| Tool | Purpose |
+| --- | --- |
+| `project_assistant_dispatch` | Fan an event/task out to an internal `router` or `worker` session. Arguments: `role`, `sessionKey`, `prompt`, optional `installationId`, `context`, `timeoutMs`. |
+
+Internal router sessions:
+
+| Tool | Purpose |
+| --- | --- |
+| `router_decide` | Submit `accept` / `attach` / `stop` / `ignore` / `delegate`. |
+| `router_unfinished` | Mark the batch unfinished; CCE requeues it. |
+
+Internal worker sessions:
+
+| Tool | Purpose |
+| --- | --- |
+| `worker_report` | Report `progress` / `waiting` / `ready` / `blocked` / `failed` / `dropped`. |
+| `worker_reply_draft` | Ask CCE to create a draft in the triggerer's name. The plugin never confirms or sends it. |
+| `worker_remember` | Ask CCE to store a reusable project/ticket fact. |
+| `worker_handback` | Hand the ticket back to CCE. |
+
+Tool argument shapes and the role constraints mirror the existing project
+assistant tools. The plugin validates local shape/context, then returns CCE's
+JSON object.
+
+## Configuration
+
+The adapter forwards these values to the DSH child through
+`DSH_ACP_CHILD_ENV`; the plugin reads them from the DSH child environment.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PROJECT_ASSISTANT_CCE_URL` | unset | CCE base URL, e.g. `https://cce.example/api`. The bridge is disabled when unset. |
+| `PROJECT_ASSISTANT_CCE_TOKEN` | unset | Bearer token for the CCE bridge. |
+| `PROJECT_ASSISTANT_CCE_TIMEOUT_MS` | `15000` | Per-request bridge timeout. |
+| `PROJECT_ASSISTANT_TURN_TIMEOUT_MS` | `120000` | Default internal-session turn timeout. |
+| `PROJECT_ASSISTANT_MAX_LIVE_SESSIONS` | `64` | Soft cap on idle live internal sessions per DSH process; active sessions may exceed it temporarily. |
+| `PROJECT_ASSISTANT_WORKSPACE` | `project-assistant` | Workspace subdirectory for internal session `cwd`s. |
+| `PROJECT_ASSISTANT_SESSION_PREFIX` | `project-assistant` | Internal DSH session ID prefix. |
+
+Example AgentArts runtime environment:
+
+```text
+DSH_ACP_CHILD_ENV={"PROJECT_ASSISTANT_CCE_URL":"https://cce.example/api","PROJECT_ASSISTANT_CCE_TOKEN":"<token>","PROJECT_ASSISTANT_CCE_TIMEOUT_MS":"15000","PROJECT_ASSISTANT_MAX_LIVE_SESSIONS":"64"}
+```
+
+The token is not written into the profile or the repository. The plugin does
+not log prompts, arguments, or tokens.
+
+## CCE bridge contract
+
+Until the Inbox/Outbox review changes it, every role tool calls:
+
+```http
+POST {PROJECT_ASSISTANT_CCE_URL}/api/agent/tools/{toolName}
+Authorization: Bearer {PROJECT_ASSISTANT_CCE_TOKEN}
+Content-Type: application/json
+```
+
+```json
+{
+  "tool": "router_decide",
+  "args": { "kind": "ignore" },
+  "context": {
+    "role": "router",
+    "sessionKey": "channel-router:123",
+    "sessionId": "project-assistant:router:inst-1:channel-router:123",
+    "installationId": "inst-1",
+    "entrySessionId": "external-session",
+    "route": "channel",
+    "batchId": "batch-1"
+  }
+}
+```
+
+The response must be a JSON object. A non-2xx response or non-object response
+is a tool error. The plugin adds no retries and records no local ledger.
+
+## Entry session behavior
+
+External sessions receive:
+
+- the `project_assistant_dispatch` tool;
+- a short scoped system-prompt section telling the model to use that tool for
+  project-assistant events.
+
+Internal sessions receive only their role tools. Their user messages carry a
+short role prefix; CCE supplies the business prompt (router card, assignment,
+etc.).
+
+## Status
+
+The plugin side is ready. The CCE endpoint is intentionally still a generic
+HTTP bridge: it must be implemented after the Inbox/Outbox design is reviewed.
+Without `PROJECT_ASSISTANT_CCE_URL`, the plugin loads but role-tool calls fail
+with a clear "bridge disabled" error.
+
+## Tests
+
+```bash
+node --test "test/*.test.mjs"
+```

@@ -85,12 +85,35 @@ function mockTurn() {
     })
     const interrupt = vi.fn<NonNullable<TurnHandle['interrupt']>>()
     const cancel = vi.fn(() => finish('', false))
-    const run = vi.spyOn(runner, 'runManagedTurn').mockImplementation(async (_request, signal) => {
+    const run = vi.spyOn(runner, 'runManagedTurn').mockImplementation(async (_request, signal, onPrepared) => {
+        onPrepared?.()
         signal.addEventListener('abort', cancel, { once: true })
         return { events, result: result.promise, cancel, answerQuestion, interrupt, answerPermission: () => false }
     })
     return { events, answerQuestion, interrupt, run, finish }
 }
+
+it('sends the first chat frame before a cold DSH launch finishes', async () => {
+    const turn = mockTurn()
+    const launch = Promise.withResolvers<void>()
+    const original = turn.run.getMockImplementation()
+    if (!original) throw new Error('missing run mock')
+    turn.run.mockImplementation(async (request, signal, onPrepared) => {
+        onPrepared?.()
+        await launch.promise
+        return original(request, signal)
+    })
+
+    const response = await request('completions', { body: { query: 'cold start' } })
+    expect(response.status).toBe(200)
+    await vi.waitFor(() => expect(turn.run).toHaveBeenCalledOnce())
+
+    launch.resolve()
+    turn.finish('cold-start-answer')
+    const live = await frames(response)
+    expect(live[0]?.event).toBe('chat.processing_status')
+    expect(live.at(-1)?.event).toBe('chat.final')
+})
 
 it('streams bounded text and usage and retains failure details in session history', async () => {
     const turn = mockTurn()
@@ -104,7 +127,8 @@ it('streams bounded text and usage and retains failure details in session histor
     turn.finish(output)
 
     const live = await frames(await request('completions', { body: { query: 'check fixture', skills: ['fixture-skill'] } }))
-    expect(turn.run).toHaveBeenCalledWith(expect.objectContaining({ skills: ['fixture-skill'] }), expect.any(AbortSignal))
+    expect(turn.run).toHaveBeenCalledWith(expect.objectContaining({ skills: ['fixture-skill'] }), expect.any(AbortSignal),
+        expect.any(Function))
     expect(live.find(frame => frame.event === 'chat.tool_update')?.data.status).toBe('error')
     expect(live.find(frame => frame.event === 'chat.tool_result')?.data.result).toContain('fixture missing')
     expect(live.find(frame => frame.event === 'chat.usage_metadata')?.data.metadata).toMatchObject({
@@ -140,6 +164,21 @@ it('streams the committed long answer when the DSH preview differs, and records 
 
     const history = await frames(await request('history?page_idx=1'))
     expect(history.find(frame => frame.data.message?.event_type === 'chat.final')?.data.message.content).toBe(output)
+})
+
+it('recreates its history state directory after a late mount hides it', async () => {
+    const before = mockTurn()
+    before.finish('before')
+    await frames(await request('completions', { body: { query: 'before' } }))
+    await rm(join(directory, '.agentarts-managed-chat', 'history', 'agentarts-protocol-state'), {
+        recursive: true, force: true,
+    })
+    const after = mockTurn()
+    after.finish('after')
+    const live = await frames(await request('completions', { body: { query: 'after' } }))
+    expect(live.at(-1)?.event).toBe('chat.final')
+    const history = await frames(await request('history?page_idx=1'))
+    expect(history.some(frame => frame.data.message?.event_type === 'chat.final')).toBe(true)
 })
 
 it('runs the SDK Playground route and resumes approval through completions', async () => {
@@ -390,8 +429,10 @@ it('allows a failed supplement to be retried and emits only the accepted termina
     })
     const original = await request('completions', { body: { query: 'work to be supplemented' } })
     const body = { intent: 'supplement' }
-    const refused = await request('interrupt', { body })
-    expect(await refused.json()).toMatchObject({ ok: false, data: { result: { message: 'Could not save Todo' } } })
+    await vi.waitFor(async () => {
+        const response = await request('interrupt', { body })
+        expect(await response.json()).toMatchObject({ ok: false, data: { result: { message: 'Could not save Todo' } } })
+    }, { timeout: 5000 })
     const accepted = await request('interrupt', { body })
     expect(await accepted.json()).toMatchObject({ ok: true, data: { result: { intent: 'supplement', success: true } } })
     const live = await frames(original)

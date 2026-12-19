@@ -1,3 +1,4 @@
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { FileProtocolStorage, ProtocolHttpError, type AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ManagedAgentHistoryMessage, ManagedAgentToolName } from '@huaweicloud/agentarts-sdk/sdk/service'
@@ -74,14 +75,38 @@ function* chunks(text: string) {
 export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
     const { authenticate, mode } = createManagedChatAuth(process.env)
     const active = new Map<string, ActiveTurn | null>()
-    const history = new FileProtocolStorage(join(runner.runtime.config.acpEnv.AGENTRUN_DIR ?? '.', '.agentarts-managed-chat', 'history'))
     const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId)
+
+    type History = {
+        readonly root: string
+        readonly storage: FileProtocolStorage
+        readonly ensure: () => Promise<void>
+    }
+    let currentHistory: History | undefined
+
+    // The root is selected when the sandbox binds its scope, not at boot. SFS
+    // may also be mounted after the adapter starts and hide a directory created
+    // on the boot-time tmpfs, so recreate the state directory before each use.
+    function historyFor(): History {
+        const root = join(runner.dataRoot, '.agentarts-managed-chat', 'history')
+        if (currentHistory?.root === root) return currentHistory
+        const stateDirectory = join(root, 'agentarts-protocol-state')
+        const state: History = {
+            root,
+            storage: new FileProtocolStorage(root),
+            ensure: async () => { await mkdir(stateDirectory, { recursive: true, mode: 0o700 }) },
+        }
+        currentHistory = state
+        return state
+    }
 
     async function record(key: string, ctx: ManagedChatContext, state: ActiveTurn, message: ManagedAgentHistoryMessage, terminal = false) {
         const index = terminal ? Number.MAX_SAFE_INTEGER : state.messageIndex++
         const id = `${state.requestId}:${index}`
         const createdAt = Date.now()
-        await history.update<HistoryRecord>(key, id, previous => previous ?? {
+        const history = historyFor()
+        await history.ensure()
+        await history.storage.update<HistoryRecord>(key, id, previous => previous ?? {
             startedAt: state.startedAt, index, message: { ...message, id, session_id: ctx.sessionId,
                 request_id: message.request_id ?? state.requestId, timestamp: Math.floor(createdAt / 1000) },
         })
@@ -188,15 +213,10 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
         }
     }
 
-    async function startTurn(query: string, ctx: ManagedChatContext, launch: () => Promise<TurnHandle>) {
-        const key = keyFor(ctx)
-        if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
-        active.set(key, null)
-        let turn: TurnHandle | undefined
+    async function trackTurn(key: string, ctx: ManagedChatContext, query: string, turn: TurnHandle): Promise<ActiveTurn> {
+        const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
+            startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
         try {
-            turn = await launch()
-            const state: ActiveTurn = { turn, requestId: ctx.requestId, executionDone: Promise.resolve(),
-                startedAt: Date.now(), messageIndex: 0, sent: { message: 0, thought: 0 }, tools: new Map(), usage: [] }
             await record(key, ctx, state, { role: 'user', content: query })
             active.set(key, state)
             state.executionDone = turn.result.then(async result => {
@@ -207,6 +227,21 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                 }
                 else await record(key, ctx, state, { role: 'assistant', event_type: 'chat.error', error: 'DSH execution did not complete' }, true)
             }).finally(() => { if (active.get(key) === state) active.delete(key) })
+            return state
+        } catch (error) {
+            if (active.get(key) === state) active.delete(key)
+            throw error
+        }
+    }
+
+    async function startTurn(query: string, ctx: ManagedChatContext, launch: () => Promise<TurnHandle>) {
+        const key = keyFor(ctx)
+        if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
+        active.set(key, null)
+        let turn: TurnHandle | undefined
+        try {
+            turn = await launch()
+            const state = await trackTurn(key, ctx, query, turn)
             return { executionDone: state.executionDone, events: events(key, state, ctx, true) }
         } catch (error) {
             turn?.cancel()
@@ -216,14 +251,75 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
         }
     }
 
+    async function startTurnDeferred(query: string, ctx: ManagedChatContext,
+        launch: (onPrepared: () => void) => Promise<TurnHandle>) {
+        const key = keyFor(ctx)
+        if (active.has(key)) throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'This session already has an active turn')
+        active.set(key, null)
+        let prepared = false
+        let markPrepared!: () => void
+        const preflight = new Promise<void>(resolve => {
+            markPrepared = () => { prepared = true; resolve() }
+        })
+        const started = launch(markPrepared)
+        // The stream generator handles failures after preflight. Keep the
+        // rejection observed if the response is cancelled before it starts.
+        void started.catch(() => {})
+        try {
+            await Promise.race([preflight, started.then(() => undefined, error => {
+                if (!prepared) throw error
+            })])
+            ctx.signal.throwIfAborted()
+        } catch (error) {
+            if (active.get(key) === null) active.delete(key)
+            protocolError(error)
+        }
+        let releaseExecution!: () => void
+        const executionDone = new Promise<void>(resolve => { releaseExecution = resolve })
+        const stream = (async function* (): AsyncGenerator<ManagedChatCallbackEvent> {
+            const correlation = { session_id: ctx.sessionId, request_id: ctx.requestId }
+            let turn: TurnHandle | undefined
+            let state: ActiveTurn | undefined
+            try {
+                // Flush response headers before a cold DSH start so the runtime
+                // gateway does not time out waiting for its first management frame.
+                yield { event: 'chat.processing_status', data: { ...correlation, is_processing: true, is_complete: false } }
+                turn = await started
+                ctx.signal.throwIfAborted()
+                state = await trackTurn(key, ctx, query, turn)
+                void state.executionDone.then(releaseExecution, releaseExecution)
+                for await (const frame of events(key, state, ctx, false)) yield frame
+            } catch (error) {
+                if (turn) {
+                    turn.cancel()
+                    await turn.result.catch(() => {})
+                }
+                if (state) {
+                    if (active.get(key) === state) active.delete(key)
+                } else if (active.get(key) === null) {
+                    active.delete(key)
+                }
+                if (!ctx.signal.aborted) {
+                    console.error('[managed-chat] turn start failed', error instanceof RuntimeError
+                        ? { code: error.code, message: error.message } : error)
+                    yield { event: 'chat.error', data: { ...correlation, error: 'DSH execution did not start' } }
+                }
+                releaseExecution()
+            } finally {
+                if (active.get(key) === null) active.delete(key)
+            }
+        })()
+        return { executionDone, events: stream }
+    }
+
     return mountManagedChatHttp(app, {
         authenticate,
         playgroundErrorMessages: PLAYGROUND_ERRORS,
         startChat(body, ctx) {
-            return startTurn(body.query, ctx, () => runner.runManagedTurn({
+            return startTurnDeferred(body.query, ctx, onPrepared => runner.runManagedTurn({
                 principal: ctx.principal, sessionId: ctx.sessionId, requestId: ctx.requestId,
                 query: body.query, cwd: body.project_dir || undefined, skills: body.skills,
-            }, ctx.signal))
+            }, ctx.signal, onPrepared))
         },
         startPlayground(body, ctx) {
             return startTurn(body.query, ctx, () => runner.runPlayground(body, ctx.requestId, ctx.signal, mode))
@@ -264,7 +360,9 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
             } }
         },
         async readHistory({ pageIdx, pageSize }, ctx) {
-            const rows = await history.list<HistoryRecord>(keyFor(ctx))
+            const history = historyFor()
+            await history.ensure()
+            const rows = await history.storage.list<HistoryRecord>(keyFor(ctx))
             rows.sort((a, b) => b.value.startedAt - a.value.startedAt || b.value.index - a.value.index)
             const offset = (pageIdx - 1) * pageSize
             return { messages: rows.slice(offset, offset + pageSize).map(row => row.value.message),

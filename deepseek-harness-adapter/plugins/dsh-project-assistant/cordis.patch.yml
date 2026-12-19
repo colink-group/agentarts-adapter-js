@@ -1,0 +1,15 @@
+# dsh-project-assistant bundle layer.
+#
+# This bundle only orchestrates DSH sessions and forwards the six role tools to
+# the CCE HTTP bridge. Inbox / Outbox / Timer and CoLink state stay outside the
+# runtime. The bridge endpoint is deployment configuration:
+#
+#   PROJECT_ASSISTANT_CCE_URL       = http://cce.example/api
+#   PROJECT_ASSISTANT_CCE_TOKEN     = <bearer token>
+#   PROJECT_ASSISTANT_CCE_TIMEOUT_MS
+#
+# The adapter passes these names through DSH_ACP_CHILD_ENV.
+- insert:
+    - id: dsh-project-assistant
+      name: '@agentarts/dsh-project-assistant'
+      config: {}

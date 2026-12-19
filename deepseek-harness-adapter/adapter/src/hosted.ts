@@ -7,6 +7,7 @@ import { createWsHandler } from './handlers/ws.js'
 import { decodeRequest, wsRounds } from './handlers/harness-ws.js'
 import { mountManagedChat } from './managed-chat.js'
 import { DshRunner } from './dsh.js'
+import { ScopeGate } from './scope-gate.js'
 
 export function createHarnessApp(runner: HarnessRunner, maxConcurrency: number,
     dispose = () => runner.dispose()) {
@@ -52,6 +53,8 @@ export function prepareHostedHarness(engine: HarnessRunner, config: HostedConfig
         catch (error) { rejectClosed(error); throw error }
     })
     if (engine instanceof DshRunner) mountManagedChat(app, engine)
+    const scopeGate = engine instanceof DshRunner && engine.scopeLayout !== undefined
+        ? new ScopeGate(engine) : undefined
     let main: Server | undefined
     const sockets = new Set<Socket>()
     function trackConnections(server: Server) {
@@ -65,6 +68,7 @@ export function prepareHostedHarness(engine: HarnessRunner, config: HostedConfig
     function listen() {
         if (main || shutdown) throw new Error('The AgentArts HTTP listener has already started or stopped')
         main = app.run(config.host, config.port)
+        scopeGate?.install(main)
         trackConnections(main)
         return main
     }

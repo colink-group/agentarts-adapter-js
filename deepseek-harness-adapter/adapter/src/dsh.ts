@@ -1,5 +1,5 @@
-import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, relative, sep } from 'node:path'
+import { mkdir, realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import type { ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
@@ -10,6 +10,7 @@ import { runPlaygroundTurn } from './playground.js'
 import { hasPlaygroundResourceOverrides } from './playground-resources.js'
 import type { ProtocolAuthMode } from './protocol-options.js'
 import type { HarnessRequest, HarnessRunner } from './runner.js'
+import { readScopeLayout, scopeDirectory, type BoundScope, type ScopeLayout } from './scope-layout.js'
 
 interface ManagedChatTurn {
     principal: ExecutionPrincipal
@@ -38,24 +39,101 @@ async function resolveProjectDir(root: string, requested: string): Promise<strin
 
 export class DshRunner implements HarnessRunner {
     readonly runtime: AcpRuntime
+    readonly scopeLayout: ScopeLayout | undefined
     private prepareCredentials: HostedDshConfig['prepareCredentials']
     private readonly preparePlaygroundDefaults: HostedDshConfig['preparePlaygroundDefaults']
     private credentialSetup?: Promise<void>
     private readonly shutdown = new AbortController()
+    private scopeRoot?: string
+    private layoutStarted = false
+    private dshAttempted = false
 
     constructor({ prepareCredentials, preparePlaygroundDefaults, ...config }: HostedDshConfig,
         private readonly playgroundCredentials: CredentialProvider = SdkCredentialProvider.fromRegion()) {
         this.prepareCredentials = prepareCredentials
         this.preparePlaygroundDefaults = preparePlaygroundDefaults
-        this.runtime = new AcpRuntime(config, true)
+        this.scopeLayout = readScopeLayout(process.env, config.acpEnv.AGENTRUN_DIR ?? '')
+        // Scope layout starts DSH on the first real turn, so the bootstrap
+        // plugin is still warming up then. Give bootstrap more room than the
+        // normal five seconds; later sessions reuse the warmed child.
+        this.runtime = new AcpRuntime(config, true,
+            this.scopeLayout === undefined ? undefined : { timeoutMs: 30_000 })
     }
 
     async start() {
+        if (this.scopeLayout) {
+            this.layoutStarted = true
+            if (this.scopeRoot !== undefined && this.prepareCredentials === undefined) await this.startDsh()
+            return
+        }
         if (!this.prepareCredentials) await this.runtime.start()
     }
 
     // A deployment waiting for its first authenticated turn must be able to receive it.
-    get ready() { return !this.shutdown.signal.aborted && (this.prepareCredentials !== undefined || this.runtime.ready) }
+    get ready() {
+        if (this.shutdown.signal.aborted) return false
+        if (this.scopeLayout) return this.layoutStarted && (!this.dshAttempted || this.runtime.ready)
+        return this.prepareCredentials !== undefined || this.runtime.ready
+    }
+
+    /**
+     * Fix this sandbox to one installation/scope. In scope layout mode the DSH
+     * child has not started yet, so this is the one moment its session-store
+     * root can be chosen.
+     */
+    async bindScope(scope: BoundScope): Promise<void> {
+        if (this.scopeLayout === undefined) {
+            throw new RuntimeError('scope binding requires DSH_DATA_LAYOUT=installs', { code: 'scope_layout_disabled', statusCode: 400 })
+        }
+        const root = scopeDirectory(this.scopeLayout, scope.scopeId)
+        if (this.scopeRoot !== undefined) {
+            if (this.scopeRoot !== root) {
+                throw new RuntimeError('this sandbox is already bound to another scope', { code: 'scope_mismatch', statusCode: 409 })
+            }
+            return
+        }
+        await mkdir(root, { recursive: true, mode: 0o700 })
+        await mkdir(join(root, 'workspace'), { recursive: true, mode: 0o700 })
+        this.scopeRoot = root
+        this.applyScopeRoot()
+    }
+
+    /** Current DSH run-data root. Scope layout calls this after binding. */
+    get dataRoot(): string {
+        if (this.scopeLayout !== undefined) {
+            if (this.scopeRoot === undefined) {
+                throw new RuntimeError('the sandbox scope is not bound', { code: 'scope_not_bound', statusCode: 503 })
+            }
+            return this.scopeRoot
+        }
+        return this.runtime.config.acpEnv.AGENTRUN_DIR ?? '.'
+    }
+
+    private applyScopeRoot(): void {
+        if (this.scopeRoot === undefined) return
+        this.runtime.config.acpEnv.AGENTRUN_DIR = this.scopeRoot
+        this.runtime.config.workspaceCwd = join(this.scopeRoot, 'workspace')
+        this.runtime.config.acpEnv.DSH_AGENT_CWD = this.runtime.config.workspaceCwd
+    }
+
+    private async startDsh(): Promise<void> {
+        this.dshAttempted = true
+        await this.runtime.start()
+    }
+
+    private async ensureScopeReady(): Promise<void> {
+        if (this.scopeLayout === undefined) return
+        if (this.scopeRoot === undefined) {
+            throw new RuntimeError('the sandbox scope is not bound', { code: 'scope_not_bound', statusCode: 503 })
+        }
+        // SFS can be mounted late and hide boot-time directories. Re-assert the
+        // bound root before each turn instead of trusting its boot-time state.
+        await mkdir(this.scopeRoot, { recursive: true, mode: 0o700 })
+        await mkdir(join(this.scopeRoot, 'sessions'), { recursive: true, mode: 0o700 })
+        await mkdir(join(this.scopeRoot, 'workspace'), { recursive: true, mode: 0o700 })
+        this.applyScopeRoot()
+        if (this.prepareCredentials === undefined && !this.runtime.ready) await this.startDsh()
+    }
 
     dispose() {
         this.shutdown.abort(new RuntimeError('runtime is shutting down', { code: 'shutting_down', statusCode: 503 }))
@@ -75,6 +153,7 @@ export class DshRunner implements HarnessRunner {
                 { code: 'invalid_request', statusCode: 400, cause })
         }
         await this.ensureCredentials(signal)
+        await this.ensureScopeReady()
         const turn = await this.runtime.runTurn(input, signal).catch(error => { throw toRuntimeError(error) })
         return {
             ...turn,
@@ -87,10 +166,15 @@ export class DshRunner implements HarnessRunner {
     }
 
     /** Start one Managed Chat execution. The signal is owned by the execution, not the SSE response. */
-    async runManagedTurn(request: ManagedChatTurn, signal: AbortSignal) {
+    async runManagedTurn(request: ManagedChatTurn, signal: AbortSignal, onPrepared?: () => void) {
         const workspace = this.runtime.config.workspaceCwd
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
+        // Credential and request validation failures stay HTTP errors. Once
+        // those pass, the caller may flush the response before the cold DSH
+        // start and session bootstrap.
+        onPrepared?.()
+        await this.ensureScopeReady()
         const key = managedChatSessionKey(request.principal, request.sessionId)
         return this.runtime.runTurn({ sessionId: key, assignedSessionId: request.sessionId, prompt: request.query, cwd },
             signal, { requestId: request.requestId,
@@ -136,6 +220,7 @@ export class DshRunner implements HarnessRunner {
             .then(config => {
                 this.shutdown.signal.throwIfAborted()
                 Object.assign(this.runtime.config, config)
+                this.applyScopeRoot()
                 this.prepareCredentials = undefined
             })
             .finally(() => { this.credentialSetup = undefined })

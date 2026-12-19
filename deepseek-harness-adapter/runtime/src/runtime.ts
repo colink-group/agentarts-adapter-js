@@ -14,7 +14,7 @@ import {
 } from './gateway.js'
 import { InteractivePermissions, PermissionBroker, permissionOutcome, type PermissionOption } from './permission.js'
 import { SystemPromptStore, normalizeSystemPromptMode } from './prompt.js'
-import { SESSION_BOOTSTRAP_PATCH, SessionBootstrapClient } from './session-bootstrap.js'
+import { SESSION_BOOTSTRAP_PATCH, SessionBootstrapClient, type SessionBootstrapOptions } from './session-bootstrap.js'
 import { TURN_CONTROL_PATCH, TurnControlClient } from './turn-control.js'
 import type {
     AcpMcpServer,
@@ -97,7 +97,8 @@ export class AcpRuntime {
     private permissionBroker: PermissionBroker
     private disposed = false
 
-    constructor(config: RuntimeConfig, private readonly enableTurnControl = false) {
+    constructor(config: RuntimeConfig, private readonly enableTurnControl = false,
+        private readonly bootstrapOptions: SessionBootstrapOptions = {}) {
         this.config = config
         this.runnerDir = mkdtempSync(path.join(os.tmpdir(), 'dsh-acp-runtime-'))
         this.promptStore = new SystemPromptStore()
@@ -333,7 +334,7 @@ export class AcpRuntime {
         const controls = this.enableTurnControl
             ? new TurnControlClient(this.runnerDir, this.config.acpEnv.AGENTRUN_DIR ?? '.') : undefined
         this.controls = controls
-        const bootstrap = new SessionBootstrapClient(this.runnerDir)
+        const bootstrap = new SessionBootstrapClient(this.runnerDir, this.bootstrapOptions)
         this.bootstrap = bootstrap
         const client = new AcpClient({
             command: this.config.acpCommand,
