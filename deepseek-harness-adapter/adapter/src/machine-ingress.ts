@@ -1,0 +1,297 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import type { IncomingHttpHeaders } from 'node:http'
+import { dirname, join } from 'node:path'
+import {
+    JsonResponse,
+    ProtocolHttpError,
+    type AgentArtsRuntimeApp,
+    type ProtocolRegistration,
+    type ProtocolRequest,
+    type RuntimeProtocol,
+} from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import type { DshRunner } from './dsh.js'
+import type { ManagedChatController } from './managed-chat.js'
+import { deploymentPrincipal } from './protocol-options.js'
+
+const MAX_BATCH_BYTES = 1024 * 1024
+const BODY_TIMEOUT_MS = 10_000
+const MAX_EVENTS = 1000
+const MAX_ID_LENGTH = 512
+const STATE_DIR = '.aa-v2'
+
+interface TargetRef {
+    role: string
+    key: Record<string, unknown>
+}
+
+interface MachineBatch {
+    batchId: string
+    installationId: string
+    aaInstanceId: string
+    sessionId: string
+    target: TargetRef
+    events: Array<Record<string, unknown> & { sourceEventId: string }>
+}
+
+interface AcceptedBatch {
+    batchId: string
+    acceptedAt: string
+    sessionId: string
+    installationId: string
+    aaInstanceId: string
+    eventIds: string[]
+    requestId: string
+}
+
+interface EventTarget {
+    sourceEventId: string
+    installationId: string
+    aaInstanceId: string
+    sessionId: string
+    batchId: string
+    target: TargetRef
+    createdAt: string
+}
+
+/**
+ * CCE -> AA machine ingress.
+ *
+ * The AA runtime entry API key is enforced by the platform gateway; this
+ * ingress deliberately does not implement a second authentication scheme.
+ * It commits the batch into the same Managed Chat conversation used by the
+ * page, durably records the server-side `from` target for each source event,
+ * and only then acknowledges the batch.
+ *
+ * The DSH project-assistant bundle reads the event target files when the model
+ * calls its native `project_reply` tool, so the model never supplies `from`.
+ */
+export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
+    managedChat: ManagedChatController): ProtocolRegistration {
+    const inflight = new Set<string>()
+
+    const protocol: RuntimeProtocol = {
+        routes: [
+            { path: '/agent/v1/triggers', methods: ['POST'] },
+            { path: '/agent/v1/deliver', methods: ['POST'] },
+            { path: '/deliver', methods: ['POST'] },
+        ],
+        async handle(request: ProtocolRequest) {
+            const batch = await readBatch(request)
+            const headerSession = platformSession(request.headers)
+            if (!headerSession) {
+                throw new ProtocolHttpError(400, 'SESSION_REQUIRED', 'x-hw-agentarts-session-id is required')
+            }
+            if (headerSession !== batch.sessionId) {
+                throw new ProtocolHttpError(400, 'SESSION_MISMATCH',
+                    'batch.sessionId must match the platform session header')
+            }
+            const headerInstance = header(request.headers, 'x-aa-instance-id')
+            if (headerInstance && headerInstance !== batch.aaInstanceId) {
+                throw new ProtocolHttpError(400, 'AA_INSTANCE_MISMATCH',
+                    'batch.aaInstanceId must match x-aa-instance-id')
+            }
+            if (inflight.has(batch.batchId)) {
+                throw new ProtocolHttpError(409, 'BATCH_IN_PROGRESS', 'this batch is already being admitted')
+            }
+            inflight.add(batch.batchId)
+            try {
+                const base = stateDirectory(runner)
+                const accepted = await readAccepted(base, batch.batchId)
+                if (accepted) {
+                    if (accepted.sessionId !== batch.sessionId || accepted.installationId !== batch.installationId) {
+                        throw new ProtocolHttpError(400, 'BATCH_ID_CONFLICT',
+                            'this batchId was already accepted for another installation or session')
+                    }
+                    return new JsonResponse({
+                        statusCode: 200,
+                        content: { status: 'committed', duplicate: true, batchId: batch.batchId },
+                    })
+                }
+
+                const now = new Date().toISOString()
+                await Promise.all(batch.events.map(event => writeEventTarget(base, {
+                    sourceEventId: event.sourceEventId,
+                    installationId: batch.installationId,
+                    aaInstanceId: batch.aaInstanceId,
+                    sessionId: batch.sessionId,
+                    batchId: batch.batchId,
+                    target: batch.target,
+                    createdAt: now,
+                })))
+
+                const requestId = `machine:${batch.batchId}`
+                await managedChat.deliver({
+                    principal: deploymentPrincipal,
+                    sessionId: batch.sessionId,
+                    requestId,
+                    query: batchQuery(batch),
+                })
+
+                const record: AcceptedBatch = {
+                    batchId: batch.batchId,
+                    acceptedAt: new Date().toISOString(),
+                    sessionId: batch.sessionId,
+                    installationId: batch.installationId,
+                    aaInstanceId: batch.aaInstanceId,
+                    eventIds: batch.events.map(event => event.sourceEventId),
+                    requestId,
+                }
+                await writeJson(join(base, 'batches', `${hash(batch.batchId)}.json`), record)
+                console.info('[machine-ingress] batch committed', {
+                    batchId: batch.batchId,
+                    installationId: batch.installationId,
+                    aaInstanceId: batch.aaInstanceId,
+                    events: batch.events.length,
+                })
+                return new JsonResponse({
+                    statusCode: 200,
+                    content: {
+                        status: 'committed',
+                        batchId: batch.batchId,
+                        requestId,
+                        events: batch.events.length,
+                    },
+                })
+            } catch (error) {
+                if (error instanceof ProtocolHttpError) throw error
+                console.error('[machine-ingress] batch admission failed', {
+                    batchId: batch.batchId,
+                    error: error instanceof Error ? error.message : String(error),
+                })
+                throw new ProtocolHttpError(503, 'AA_DELIVERY_FAILED', 'The batch could not be admitted')
+            } finally {
+                inflight.delete(batch.batchId)
+            }
+        },
+    }
+    return app.registerProtocol(protocol)
+}
+
+async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
+    let value: unknown
+    try {
+        value = await request.json(MAX_BATCH_BYTES, BODY_TIMEOUT_MS)
+    } catch (error) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', 'Request body must be valid JSON')
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', 'Batch body must be a JSON object')
+    }
+    const body = value as Record<string, unknown>
+    const batchId = requiredString(body.batchId, 'batchId')
+    const installationId = requiredString(body.installationId, 'installationId')
+    const sessionId = requiredString(body.sessionId, 'sessionId')
+    const headerInstance = header(request.headers, 'x-aa-instance-id')
+    const aaInstanceId = optionalString(body.aaInstanceId) ?? headerInstance
+    if (!aaInstanceId) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', 'aaInstanceId is required')
+    }
+    if (headerInstance && aaInstanceId !== headerInstance) {
+        throw new ProtocolHttpError(400, 'AA_INSTANCE_MISMATCH',
+            'batch.aaInstanceId must match x-aa-instance-id')
+    }
+    if (!Array.isArray(body.events) || body.events.length === 0 || body.events.length > MAX_EVENTS) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', 'events must be a non-empty array')
+    }
+    const target = parseTarget(body.target)
+    const events = body.events.map((entry, index) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH', `events[${index}] must be an object`)
+        }
+        const event = entry as Record<string, unknown>
+        const sourceEventId = requiredString(event.sourceEventId, `events[${index}].sourceEventId`)
+        const eventInstallation = optionalString(event.installationId)
+        if (eventInstallation && eventInstallation !== installationId) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `events[${index}].installationId must match batch.installationId`)
+        }
+        return { ...event, sourceEventId } as Record<string, unknown> & { sourceEventId: string }
+    })
+    return { batchId, installationId, aaInstanceId, sessionId, target, events }
+}
+
+function parseTarget(value: unknown): TargetRef {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', 'target must be an object')
+    }
+    const target = value as Record<string, unknown>
+    const role = requiredString(target.role, 'target.role')
+    if (!target.key || typeof target.key !== 'object' || Array.isArray(target.key)) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', 'target.key must be an object')
+    }
+    return { role, key: target.key as Record<string, unknown> }
+}
+
+function requiredString(value: unknown, field: string): string {
+    const text = optionalString(value)
+    if (!text) throw new ProtocolHttpError(400, 'INVALID_BATCH', `${field} must be a non-empty string`)
+    if (text.length > MAX_ID_LENGTH) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', `${field} is too long`)
+    }
+    return text
+}
+
+function optionalString(value: unknown): string | undefined {
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function header(headers: Readonly<IncomingHttpHeaders>, name: string): string | undefined {
+    const value = headers[name]
+    if (Array.isArray(value)) return value[0]?.trim() || undefined
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function platformSession(headers: Readonly<IncomingHttpHeaders>): string | undefined {
+    return header(headers, 'x-hw-agentarts-session-id') ?? header(headers, 'x-colink-app-session')
+}
+
+function batchQuery(batch: MachineBatch): string {
+    return [
+        '你收到一批 CCE Inbox 送达的项目频道事件。请按项目助手职责处理这批事件。',
+        '需要最终回复某个事件时，调用原生工具 reply，传入该事件的 sourceEventId 和 message。',
+        '每个 sourceEventId 只允许一条最终 reply；from 由 AA 服务端注入，不要自行填写 from 或目标。',
+        '批次如下（JSON）：',
+        JSON.stringify({
+            batchId: batch.batchId,
+            installationId: batch.installationId,
+            aaInstanceId: batch.aaInstanceId,
+            sessionId: batch.sessionId,
+            target: batch.target,
+            events: batch.events,
+        }, null, 2),
+    ].join('\n')
+}
+
+function stateDirectory(runner: DshRunner): string {
+    return join(runner.runtime.config.workspaceCwd, STATE_DIR)
+}
+
+function hash(value: string): string {
+    return createHash('sha256').update(value).digest('hex')
+}
+
+async function readAccepted(base: string, batchId: string): Promise<AcceptedBatch | undefined> {
+    try {
+        const text = await readFile(join(base, 'batches', `${hash(batchId)}.json`), 'utf8')
+        return JSON.parse(text) as AcceptedBatch
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+        throw error
+    }
+}
+
+async function writeEventTarget(base: string, target: EventTarget): Promise<void> {
+    await writeJson(join(base, 'events', `${hash(target.sourceEventId)}.json`), target)
+}
+
+async function writeJson(path: string, value: unknown): Promise<void> {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+    const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`
+    try {
+        await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+        await rename(temporary, path)
+    } finally {
+        await rm(temporary, { force: true }).catch(() => {})
+    }
+}

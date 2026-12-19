@@ -1,5 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 import { apply } from '../index.js'
 
@@ -106,4 +109,32 @@ test('works without a webServer service and reports a missing bridge', () => {
   const { listeners, warnings } = applyTo({ PROJECT_ASSISTANT_CCE_URL: undefined })
   assert.equal(typeof listeners.get('agent/created'), 'function')
   assert.ok(warnings.some((warning) => /PROJECT_ASSISTANT_CCE_URL/.test(warning)))
+})
+
+test('v2 mode registers reply instead of the v1 dispatch tool', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-index-v2-'))
+  mkdirSync(join(dir, '.aa-v2'), { recursive: true })
+  writeFileSync(join(dir, '.aa-v2', 'config.json'), JSON.stringify({
+    appServiceUrl: 'https://cce.example.test',
+    aaApiKey: 'aa-key',
+  }))
+  try {
+    const { listeners } = applyTo({ DSH_AGENT_CWD: dir })
+    const created = listeners.get('agent/created')
+    const external = fakeAgent('external-session')
+    const previous = process.env.DSH_AGENT_CWD
+    process.env.DSH_AGENT_CWD = dir
+    try {
+      created({ agent: external.agent })
+    } finally {
+      if (previous === undefined) delete process.env.DSH_AGENT_CWD
+      else process.env.DSH_AGENT_CWD = previous
+    }
+    assert.deepEqual(external.registered.map((tool) => tool.name), ['reply'])
+    assert.equal(external.sections.length, 1)
+    assert.equal(external.sections[0].name, 'project-assistant/v2')
+    assert.match(external.sections[0].text, /reply/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

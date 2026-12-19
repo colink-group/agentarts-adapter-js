@@ -3,7 +3,7 @@ import { AgentArtsRuntimeContext, FileProtocolStorage, type ProtocolAuthenticato
 import type { ExecuteProtocolTurn } from '@agentarts/harness-dsh-shared'
 import type { HarnessEvent, HarnessRunner } from './runner.js'
 
-const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
+export const deploymentPrincipal = Object.freeze({ tenantId: 'deployment', subject: 'protocol-client' })
 const PROTOCOL_AUTH_MODE = 'AGENTARTS_PROTOCOL_AUTH_MODE'
 const MANAGED_CHAT_AUTH_MODE = 'AGENTARTS_MANAGED_CHAT_AUTH_MODE'
 export type ProtocolAuthMode = 'bearer_token' | 'trusted_gateway'

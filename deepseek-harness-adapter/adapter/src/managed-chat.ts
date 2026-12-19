@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { FileProtocolStorage, ProtocolHttpError, type AgentArtsRuntimeApp } from '@huaweicloud/agentarts-sdk/sdk/runtime'
+import { FileProtocolStorage, ProtocolHttpError, type AgentArtsRuntimeApp, type ExecutionPrincipal,
+    type ProtocolRegistration } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ManagedAgentHistoryMessage, ManagedAgentToolName } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { mountManagedChatHttp, type ManagedChatCallbackEvent, type ManagedChatContext } from '@huaweicloud/agentarts-protocol-managed-chat'
 import { RuntimeError, type ManagedQuestion, type ManagedQuestionAnswer, type RuntimeEvent,
@@ -57,6 +58,27 @@ const TOOL_NAMES = new Map<string, ManagedAgentToolName>([
     ['glob', 'glob'], ['grep', 'grep'],
 ])
 
+export interface MachineDeliveryRequest {
+    principal: ExecutionPrincipal
+    sessionId: string
+    requestId: string
+    query: string
+}
+
+export interface MachineDeliveryReceipt {
+    requestId: string
+}
+
+export interface ManagedChatController {
+    readonly registration: ProtocolRegistration
+    /**
+     * Admit a machine-originated batch into the same DSH conversation as
+     * Managed Chat. Resolves once the user message is durable and the turn
+     * has started; the turn itself continues in the background.
+     */
+    deliver(request: MachineDeliveryRequest): Promise<MachineDeliveryReceipt>
+}
+
 function protocolError(error: unknown): never {
     if (error instanceof RuntimeError) throw new ProtocolHttpError(error.statusCode, error.code, error.message)
     throw error
@@ -72,7 +94,7 @@ function* chunks(text: string) {
 }
 
 /** Bind the SDK's HTTP contract to the hosted DSH execution. */
-export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
+export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner): ManagedChatController {
     const { authenticate, mode } = createManagedChatAuth(process.env)
     const active = new Map<string, ActiveTurn | null>()
     const keyFor = (ctx: ManagedChatContext) => managedChatSessionKey(ctx.principal, ctx.sessionId)
@@ -312,7 +334,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
         return { executionDone, events: stream }
     }
 
-    return mountManagedChatHttp(app, {
+    const registration = mountManagedChatHttp(app, {
         authenticate,
         playgroundErrorMessages: PLAYGROUND_ERRORS,
         startChat(body, ctx) {
@@ -369,6 +391,38 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
                 totalPages: Math.min(10000, Math.max(1, Math.ceil(rows.length / pageSize))) }
         },
     })
+    return {
+        registration,
+        async deliver(request) {
+            const controller = new AbortController()
+            const ctx: ManagedChatContext = {
+                sessionId: request.sessionId,
+                principal: request.principal,
+                requestId: request.requestId,
+                signal: controller.signal,
+            }
+            const started = await startTurn(request.query, ctx, () => runner.runManagedTurn({
+                principal: request.principal,
+                sessionId: request.sessionId,
+                requestId: request.requestId,
+                query: request.query,
+            }, controller.signal))
+            // startTurn() has already durably recorded the user message. The
+            // machine delivery contract acknowledges at that point; draining
+            // the stream lets the turn execute to completion in the background.
+            void (async () => {
+                try {
+                    for await (const _ of started.events) {
+                        // The delivery path does not stream events to the caller.
+                    }
+                } catch (error) {
+                    console.error('[managed-chat] machine delivery stream failed',
+                        error instanceof Error ? error.message : error)
+                }
+            })()
+            return { requestId: request.requestId }
+        },
+    }
 }
 
 function permissionQuestion(turn: TurnHandle, event: Extract<RuntimeEvent, { type: 'permission_request' }>):

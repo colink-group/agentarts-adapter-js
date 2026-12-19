@@ -1,0 +1,174 @@
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { loadConfig, type RuntimeEvent, type TurnHandle, type TurnResult } from '@agentarts/harness-dsh-runtime'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { AsyncQueue } from '../../runtime/src/async-queue.js'
+import { DshRunner } from '../src/dsh.js'
+import { prepareHostedHarness } from '../src/hosted.js'
+
+const token = 'machine-ingress-regression-token-with-32-bytes'
+const fakeAcp = fileURLToPath(new URL('../../runtime/test/fixtures/fake-acp.mjs', import.meta.url))
+let directory: string
+let hosted: ReturnType<typeof prepareHostedHarness> | undefined
+let runner: DshRunner
+let base: Promise<string> | undefined
+
+beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'machine-ingress-test-'))
+    vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', undefined)
+    vi.stubEnv('AGENTARTS_MANAGED_CHAT_AUTH_MODE', undefined)
+    vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', token)
+    vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', directory)
+    const config = loadConfig({
+        AGENTRUN_DIR: directory, DSH_AGENT_CWD: directory,
+        DSH_ACP_COMMAND: process.execPath, DSH_ACP_ARGS: `"${fakeAcp}"`,
+    })
+    runner = new DshRunner(config)
+    vi.spyOn(runner, 'start').mockResolvedValue()
+    hosted = undefined
+    base = undefined
+})
+
+async function listen() {
+    hosted = prepareHostedHarness(runner, { host: '127.0.0.1', port: 0, maxConcurrency: 1 })
+    const server = hosted.listen()
+    await once(server, 'listening')
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+}
+
+afterEach(async () => {
+    try { await hosted?.stop() } finally {
+        vi.unstubAllEnvs()
+        await rm(directory, { recursive: true, force: true })
+    }
+})
+
+function batch(overrides: Record<string, unknown> = {}) {
+    return {
+        batchId: 'batch-1',
+        installationId: 'installation-1',
+        aaInstanceId: 'aa-instance-1',
+        sessionId: 'machine-session-1',
+        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+        events: [{
+            sourceEventId: 'source-event-1',
+            installationId: 'installation-1',
+            type: 'app.channel_message_received',
+            schemaVersion: '2.0.0',
+            text: 'please check the release',
+        }],
+        ...overrides,
+    }
+}
+
+async function postBatch(value: Record<string, unknown>, session = 'machine-session-1') {
+    base ??= listen()
+    return fetch(`${await base}/agent/v1/triggers`, {
+        method: 'POST',
+        headers: {
+            'content-type': 'application/json',
+            'x-hw-agentarts-session-id': session,
+            'x-aa-instance-id': String(value.aaInstanceId ?? 'aa-instance-1'),
+        },
+        body: JSON.stringify(value),
+        signal: AbortSignal.timeout(8000),
+    })
+}
+
+async function history(session = 'machine-session-1') {
+    base ??= listen()
+    const response = await fetch(`${await base}/v1/chat/history?page_idx=1`, {
+        headers: {
+            authorization: 'Bearer ' + token,
+            'x-hw-agentarts-session-id': session,
+        },
+        signal: AbortSignal.timeout(8000),
+    })
+    expect(response.status).toBe(200)
+    return response.text()
+}
+
+function mockTurn() {
+    const events = new AsyncQueue<RuntimeEvent>()
+    const result = Promise.withResolvers<TurnResult>()
+    function finish(output = '', ok = true) {
+        events.end()
+        result.resolve({ ok, output, thought: '', stopReason: ok ? 'end_turn' : 'cancelled',
+            sessionId: 'machine-session-1', acpSessionId: 'backend-id', cwd: directory, error: null })
+    }
+    const run = vi.spyOn(runner, 'runManagedTurn').mockImplementation(async (_request, signal) => {
+        signal.addEventListener('abort', () => finish('', false), { once: true })
+        return { events, result: result.promise, cancel: () => finish('', false),
+            answerQuestion: async () => false, interrupt: async () => ({ ok: false, message: 'unavailable' }),
+            answerPermission: () => false }
+    })
+    return { events, run, finish }
+}
+
+it('commits a batch into the Managed Chat conversation and records the server-side reply target', async () => {
+    const turn = mockTurn()
+    const response = await postBatch(batch())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ status: 'committed', batchId: 'batch-1', events: 1 })
+    await vi.waitFor(() => expect(turn.run).toHaveBeenCalledOnce())
+    expect(turn.run).toHaveBeenCalledWith(expect.objectContaining({
+        principal: { tenantId: 'deployment', subject: 'protocol-client' },
+        sessionId: 'machine-session-1',
+        query: expect.stringContaining('source-event-1'),
+    }), expect.any(AbortSignal))
+
+    turn.finish('done')
+    await vi.waitFor(async () => expect(await history()).toContain('source-event-1'))
+
+    const targetFile = join(runner.runtime.config.workspaceCwd, '.aa-v2', 'events',
+        createHash('sha256').update('source-event-1').digest('hex') + '.json')
+    const target = JSON.parse(await readFile(targetFile, 'utf8'))
+    expect(target).toMatchObject({
+        sourceEventId: 'source-event-1',
+        installationId: 'installation-1',
+        aaInstanceId: 'aa-instance-1',
+        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+    })
+})
+
+it('deduplicates an acknowledged batch and returns busy while a turn is active', async () => {
+    const turn = mockTurn()
+    const first = await postBatch(batch())
+    expect(first.status).toBe(200)
+    await vi.waitFor(() => expect(turn.run).toHaveBeenCalledOnce())
+
+    const duplicate = await postBatch(batch())
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toMatchObject({ status: 'committed', duplicate: true })
+    expect(turn.run).toHaveBeenCalledOnce()
+
+    const busy = await postBatch(batch({ batchId: 'batch-2', events: [{
+        sourceEventId: 'source-event-2', installationId: 'installation-1', text: 'second',
+    }] }))
+    expect(busy.status).toBe(409)
+    await busy.text()
+    expect(turn.run).toHaveBeenCalledOnce()
+
+    turn.finish('done')
+    await vi.waitFor(async () => {
+        const retry = await postBatch(batch({ batchId: 'batch-2', events: [{
+            sourceEventId: 'source-event-2', installationId: 'installation-1', text: 'second',
+        }] }))
+        expect(retry.status).toBe(200)
+        await retry.text()
+    }, { timeout: 5000 })
+    expect(turn.run).toHaveBeenCalledTimes(2)
+})
+
+it('rejects a batch whose session does not match the platform session header', async () => {
+    const turn = mockTurn()
+    const response = await postBatch(batch(), 'another-session')
+    expect(response.status).toBe(400)
+    await response.text()
+    expect(turn.run).not.toHaveBeenCalled()
+})

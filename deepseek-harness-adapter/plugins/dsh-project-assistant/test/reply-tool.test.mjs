@@ -1,0 +1,83 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { once } from 'node:events'
+
+import { createReplyTool } from '../src/reply-tool.js'
+
+function eventTargetPath(baseDir, sourceEventId) {
+  return join(baseDir, '.aa-v2', 'events',
+    createHash('sha256').update(sourceEventId).digest('hex') + '.json')
+}
+
+function writeTarget(baseDir, sourceEventId = 'event-1') {
+  const path = eventTargetPath(baseDir, sourceEventId)
+  mkdirSync(join(baseDir, '.aa-v2', 'events'), { recursive: true })
+  writeFileSync(path, JSON.stringify({
+    sourceEventId,
+    aaInstanceId: 'aa-instance',
+    target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+  }))
+}
+
+test('reply injects the server-side target and posts only the fixed reply fields', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-reply-'))
+  writeTarget(dir)
+  const received = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => { body += chunk })
+    req.on('end', () => {
+      received.push({ headers: req.headers, body: JSON.parse(body) })
+      res.writeHead(202, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, duplicate: false, reply: { id: 'r1' }, actions: [] }))
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const port = server.address().port
+    const tool = createReplyTool({
+      baseDir: dir,
+      config: {
+        appServiceUrl: `http://127.0.0.1:${port}`,
+        aaApiKey: 'aa-key',
+        aaInstanceId: 'fallback',
+        requestTimeoutMs: 5000,
+      },
+    })
+    const result = await tool.execute({ sourceEventId: 'event-1', message: 'final answer' }, {})
+    assert.equal(tool.name, 'reply')
+    assert.deepEqual(result, { ok: true, duplicate: false, reply: { id: 'r1' }, actions: [] })
+    assert.equal(received.length, 1)
+    assert.equal(received[0].headers.authorization, 'Bearer aa-key')
+    assert.equal(received[0].headers['x-aa-instance-id'], 'aa-instance')
+    assert.deepEqual(received[0].body, {
+      sourceEventId: 'event-1',
+      from: { role: 'channel_router', key: { channelId: 'channel-1' } },
+      message: 'final answer',
+    })
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('reply refuses a sourceEventId that was not delivered to this AA', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-reply-missing-'))
+  try {
+    const tool = createReplyTool({
+      baseDir: dir,
+      config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+    })
+    await assert.rejects(
+      () => tool.execute({ sourceEventId: 'unknown', message: 'final' }, {}),
+      /没有找到 sourceEventId/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

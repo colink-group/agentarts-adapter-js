@@ -6,6 +6,7 @@ import type { HarnessRunner } from './runner.js'
 import { createWsHandler } from './handlers/ws.js'
 import { decodeRequest, wsRounds } from './handlers/harness-ws.js'
 import { mountManagedChat } from './managed-chat.js'
+import { mountMachineIngress } from './machine-ingress.js'
 import { DshRunner } from './dsh.js'
 import { ScopeGate } from './scope-gate.js'
 
@@ -52,7 +53,10 @@ export function prepareHostedHarness(engine: HarnessRunner, config: HostedConfig
         try { await runner.dispose(); resolveClosed() }
         catch (error) { rejectClosed(error); throw error }
     })
-    if (engine instanceof DshRunner) mountManagedChat(app, engine)
+    if (engine instanceof DshRunner) {
+        const managedChat = mountManagedChat(app, engine)
+        mountMachineIngress(app, engine, managedChat)
+    }
     const scopeGate = engine instanceof DshRunner && engine.scopeLayout !== undefined
         ? new ScopeGate(engine) : undefined
     let main: Server | undefined

@@ -15,9 +15,11 @@
 import { CceBridge } from './src/bridge.js'
 import { resolveConfig } from './src/config.js'
 import { createLogger } from './src/log.js'
-import { ENTRY_GUIDANCE } from './src/prompts.js'
+import { ENTRY_GUIDANCE, V2_ENTRY_GUIDANCE } from './src/prompts.js'
+import { createReplyTool } from './src/reply-tool.js'
 import { ProjectSessions } from './src/sessions.js'
 import { createDispatchTool, createRoleTools } from './src/tools.js'
+import { readV2Config } from './src/v2-config.js'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'dsh-project-assistant'
@@ -86,6 +88,36 @@ export function apply(ctx) {
   ctx.on('agent/created', ({ agent }) => {
     if (!agent?.ctx || typeof agent.ctx.tools?.register !== 'function') return
     if (isInternalSession(agent.id, config.sessionPrefix)) return
+
+    const v2 = readV2Config(process.env)
+    if (v2.enabled) {
+      try {
+        agent.ctx.tools.register(createReplyTool({ config: v2 }))
+        log.info('v2 reply tool registered')
+      } catch (error) {
+        if (!isDuplicateToolError(error)) {
+          log.warn(`注册 reply 工具失败（${String(agent.id)}）：${error?.message ?? error}`)
+        }
+      }
+      try {
+        const systemPrompt = agent.ctx.get?.('systemPrompt') ?? agent.ctx.systemPrompt
+        if (typeof systemPrompt?.section === 'function' && typeof agent.ctx.effect === 'function') {
+          agent.ctx.effect(
+            () => systemPrompt.section({
+              name: 'project-assistant/v2',
+              order: 200,
+              text: V2_ENTRY_GUIDANCE,
+              interpolate: false,
+            }),
+            `${name}: v2 entry prompt`,
+          )
+        }
+      } catch (error) {
+        log.warn(`注册 v2 入口提示失败（${String(agent.id)}）：${error?.message ?? error}`)
+      }
+      return
+    }
+    if (v2.error) log.warn(`v2 config ignored: ${v2.error}`)
 
     try {
       agent.ctx.tools.register(
