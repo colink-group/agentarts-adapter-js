@@ -61,6 +61,28 @@ test('a missing bridge URL produces a clear disabled error', async () => {
   await assert.rejects(() => bridge.call('router_decide', {}, {}), /PROJECT_ASSISTANT_CCE_URL/)
 })
 
+test('supports the v2 role-tool path and AA instance header', async () => {
+  let received
+  const baseUrl = await withServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    received = { url: req.url, headers: req.headers }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true }))
+  })
+  const bridge = new CceBridge({
+    url: baseUrl,
+    token: 'aa-key',
+    timeoutMs: 1_000,
+    toolPath: '/agent/v1/role-tools/',
+    headers: { 'x-aa-instance-id': 'aa-instance' },
+  })
+  await bridge.call('router_decide', { kind: 'ignore' }, {})
+  assert.equal(received.url, '/agent/v1/role-tools/router_decide')
+  assert.equal(received.headers.authorization, 'Bearer aa-key')
+  assert.equal(received.headers['x-aa-instance-id'], 'aa-instance')
+})
+
 test('an HTTP error includes the status without echoing the bearer token', async () => {
   const baseUrl = await withServer((_req, res) => {
     res.writeHead(503, { 'content-type': 'application/json' })

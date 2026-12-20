@@ -112,7 +112,7 @@ test('works without a webServer service and reports a missing bridge', () => {
   assert.ok(warnings.some((warning) => /PROJECT_ASSISTANT_CCE_URL/.test(warning)))
 })
 
-test('v2 mode registers reply instead of the v1 dispatch tool', async () => {
+test('v2 mode registers reply and dispatch on external sessions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'project-assistant-index-v2-'))
   mkdirSync(join(dir, '.aa-v2'), { recursive: true })
   writeFileSync(join(dir, '.aa-v2', 'config.json'), JSON.stringify({
@@ -131,7 +131,7 @@ test('v2 mode registers reply instead of the v1 dispatch tool', async () => {
       if (previous === undefined) delete process.env.DSH_AGENT_CWD
       else process.env.DSH_AGENT_CWD = previous
     }
-    assert.deepEqual(external.registered.map((tool) => tool.name), ['reply'])
+    assert.deepEqual(external.registered.map((tool) => tool.name), ['reply', 'project_assistant_dispatch'])
     assert.equal(external.sections.length, 1)
     assert.equal(external.sections[0].name, 'project-assistant/v2')
     assert.match(external.sections[0].text, /reply/)
@@ -196,7 +196,10 @@ test('v2 mode registers CCE MCP tools and injects the current source event', asy
       if (previous === undefined) delete process.env.DSH_AGENT_CWD
       else process.env.DSH_AGENT_CWD = previous
     }
-    assert.deepEqual(external.registered.map((tool) => tool.name), ['reply', 'colink_app_find'])
+    assert.deepEqual(
+      external.registered.map((tool) => tool.name),
+      ['reply', 'project_assistant_dispatch', 'colink_app_find'],
+    )
     const tool = external.registered.find((item) => item.name === 'colink_app_find')
     const result = await tool.execute({ query: 'needle' }, {})
     assert.deepEqual(result, { content: [{ type: 'text', text: 'found' }] })

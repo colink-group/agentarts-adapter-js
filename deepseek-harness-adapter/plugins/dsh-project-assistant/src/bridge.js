@@ -15,7 +15,7 @@
  * @module dsh-project-assistant/bridge
  */
 
-const TOOL_PATH = '/api/agent/tools/'
+const DEFAULT_TOOL_PATH = '/api/agent/tools/'
 const MAX_ERROR_BODY = 500
 
 export class CceBridge {
@@ -23,15 +23,27 @@ export class CceBridge {
   #token
   #timeoutMs
   #configError
+  #toolPath
+  #headers
 
   /**
-   * @param {{ url: string | null, token: string | null, timeoutMs: number, error?: string | null }} options
+   * @param {{
+   *   url: string | null,
+   *   token: string | null,
+   *   timeoutMs: number,
+   *   error?: string | null,
+   *   toolPath?: string,
+   *   headers?: Record<string, string>,
+   * }} options
    */
-  constructor({ url, token, timeoutMs, error = null }) {
+  constructor({ url, token, timeoutMs, error = null, toolPath = DEFAULT_TOOL_PATH, headers = {} }) {
     this.#url = url
     this.#token = token
     this.#timeoutMs = timeoutMs
     this.#configError = error
+    const normalizedPath = String(toolPath || DEFAULT_TOOL_PATH)
+    this.#toolPath = normalizedPath.startsWith('/') ? normalizedPath : `/${normalizedPath}`
+    this.#headers = { ...headers }
   }
 
   get configured() {
@@ -59,12 +71,13 @@ export class CceBridge {
     const headers = {
       accept: 'application/json',
       'content-type': 'application/json',
+      ...this.#headers,
     }
     if (this.#token) headers.authorization = `Bearer ${this.#token}`
 
     let response
     try {
-      response = await fetch(`${this.#url}${TOOL_PATH}${encodeURIComponent(tool)}`, {
+      response = await fetch(`${this.#url}${this.#toolPath}${encodeURIComponent(tool)}`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ tool, args, context }),

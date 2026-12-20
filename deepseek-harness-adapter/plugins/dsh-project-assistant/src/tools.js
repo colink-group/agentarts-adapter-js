@@ -64,12 +64,50 @@ function requireTicket(binding, toolName) {
   return binding.ticketId
 }
 
-function roleToolsFor({ bridge, getContext, record }) {
+async function dispatchNext(response, { onNext, binding, tool, args, exec }) {
+  if (
+    !response || typeof response !== 'object' || Array.isArray(response)
+    || !response.next || typeof onNext !== 'function'
+  ) {
+    return response
+  }
+  try {
+    const next = recordOf(response.next)
+    const role = textOf(next.role)
+    if (role !== 'router' && role !== 'worker') {
+      throw new Error('CCE next.role 只能是 router 或 worker')
+    }
+    const sessionKey = textOf(next.sessionKey)
+    if (!sessionKey) throw new Error('CCE next.sessionKey 不能为空')
+    const prompt = textOf(next.prompt)
+    if (!prompt) throw new Error('CCE next.prompt 不能为空')
+    const nextResult = await onNext({
+      role,
+      sessionKey,
+      prompt,
+      installationId: textOf(next.installationId) || textOf(binding.installationId) || null,
+      context: recordOf(next.context),
+      ...(typeof next.timeoutMs === 'number' ? { timeoutMs: next.timeoutMs } : {}),
+    }, { tool, args, binding, signal: exec?.signal })
+    return { ...response, nextResult }
+  } catch (error) {
+    return {
+      ...response,
+      nextResult: {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    }
+  }
+}
+
+function roleToolsFor({ bridge, getContext, record, onNext }) {
   const call = async (tool, args, exec) => {
     const binding = recordOf(getContext())
     const response = await bridge.call(tool, args, binding, exec?.signal)
-    record?.({ tool, args, response })
-    return response
+    const result = await dispatchNext(response, { onNext, binding, tool, args, exec })
+    record?.({ tool, args, response: result })
+    return result
   }
 
   return [
@@ -217,11 +255,24 @@ function roleToolsFor({ bridge, getContext, record }) {
  *   bridge: { call: Function },
  *   getContext: () => Record<string, unknown>,
  *   record?: (entry: { tool: string, args: unknown, response: unknown }) => void,
+ *   onNext?: (next: {
+ *     role: 'router' | 'worker',
+ *     sessionKey: string,
+ *     prompt: string,
+ *     installationId: string | null,
+ *     context: Record<string, unknown>,
+ *     timeoutMs?: number,
+ *   }, meta: {
+ *     tool: string,
+ *     args: Record<string, unknown>,
+ *     binding: Record<string, unknown>,
+ *     signal?: AbortSignal,
+ *   }) => Promise<unknown>,
  * }} options
  */
-export function createRoleTools({ role, bridge, getContext, record }) {
+export function createRoleTools({ role, bridge, getContext, record, onNext }) {
   const names = new Set(ROLE_TOOL_NAMES[role] ?? [])
-  return roleToolsFor({ bridge, getContext, record }).filter((tool) => names.has(tool.name))
+  return roleToolsFor({ bridge, getContext, record, onNext }).filter((tool) => names.has(tool.name))
 }
 
 /**
@@ -230,9 +281,10 @@ export function createRoleTools({ role, bridge, getContext, record }) {
  * @param {{
  *   sessions: { dispatch: Function },
  *   entrySessionId: string,
+ *   defaultTimeoutMs?: number,
  * }} options
  */
-export function createDispatchTool({ sessions, entrySessionId }) {
+export function createDispatchTool({ sessions, entrySessionId, defaultTimeoutMs }) {
   return jsonTool({
     name: ENTRY_TOOL_NAME,
     description:
@@ -269,7 +321,9 @@ export function createDispatchTool({ sessions, entrySessionId }) {
         installationId: textOf(value.installationId) || null,
         context,
         entrySessionId,
-        timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : undefined,
+        timeoutMs: typeof value.timeoutMs === 'number'
+          ? value.timeoutMs
+          : (typeof defaultTimeoutMs === 'number' ? defaultTimeoutMs : undefined),
         signal: exec?.signal,
       })
     },

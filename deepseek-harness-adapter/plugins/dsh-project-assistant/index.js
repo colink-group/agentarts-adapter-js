@@ -21,7 +21,7 @@ import { createMcpToolDefinitions } from './src/mcp-tools.js'
 import { ENTRY_GUIDANCE, V2_ENTRY_GUIDANCE } from './src/prompts.js'
 import { createReplyTool } from './src/reply-tool.js'
 import { ProjectSessions } from './src/sessions.js'
-import { createDispatchTool, createRoleTools } from './src/tools.js'
+import { ENTRY_TOOL_NAME, createDispatchTool, createRoleTools } from './src/tools.js'
 import { readV2Config } from './src/v2-config.js'
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -29,6 +29,9 @@ export const name = 'dsh-project-assistant'
 
 /** The agent registry is the one service this plugin cannot work without. */
 export const inject = ['agents']
+
+/** v2 routing may span entry -> project router -> channel router -> worker. */
+const V2_DISPATCH_TIMEOUT_MS = 10 * 60_000
 
 function isInternalSession(agentId, prefix) {
   return String(agentId ?? '').startsWith(`${prefix}:`)
@@ -112,11 +115,31 @@ export function apply(ctx) {
   const results = new Map()
 
   const setup = async (agentCtx, binding) => {
+    const v2 = readV2Config(process.env)
+    const roleBridge = v2.enabled
+      ? new CceBridge({
+          url: v2.appServiceUrl,
+          token: v2.aaApiKey,
+          timeoutMs: v2.requestTimeoutMs,
+          toolPath: '/agent/v1/role-tools/',
+          headers: v2.aaInstanceId ? { 'x-aa-instance-id': v2.aaInstanceId } : {},
+        })
+      : bridge
     const definitions = createRoleTools({
       role: binding.role,
-      bridge,
+      bridge: roleBridge,
       getContext: () => binding,
       record: (entry) => results.set(binding.key, entry),
+      onNext: (next, { binding: current, signal }) => sessions.dispatch({
+        role: next.role,
+        sessionKey: next.sessionKey,
+        prompt: next.prompt,
+        installationId: next.installationId ?? current.installationId ?? null,
+        context: next.context,
+        entrySessionId: current.entrySessionId ?? current.key ?? null,
+        timeoutMs: next.timeoutMs ?? V2_DISPATCH_TIMEOUT_MS,
+        signal,
+      }),
     })
     for (const definition of definitions) {
       try {
@@ -126,6 +149,18 @@ export function apply(ctx) {
         // tools. Treat only the duplicate as a no-op; real failures still surface.
         if (!isDuplicateToolError(error)) throw error
         log.warn(`tool ${definition.name} is already registered for ${binding.key}`)
+      }
+    }
+    if (v2.enabled) {
+      try {
+        agentCtx.tools.register(createDispatchTool({
+          sessions,
+          entrySessionId: String(binding.entrySessionId ?? binding.key ?? ''),
+          defaultTimeoutMs: V2_DISPATCH_TIMEOUT_MS,
+        }))
+      } catch (error) {
+        if (!isDuplicateToolError(error)) throw error
+        log.warn(`tool ${ENTRY_TOOL_NAME} is already registered for ${binding.key}`)
       }
     }
   }
@@ -152,6 +187,18 @@ export function apply(ctx) {
       } catch (error) {
         if (!isDuplicateToolError(error)) {
           log.warn(`注册 reply 工具失败（${String(agent.id)}）：${error?.message ?? error}`)
+        }
+      }
+      try {
+        agent.ctx.tools.register(createDispatchTool({
+          sessions,
+          entrySessionId: String(agent.id),
+          defaultTimeoutMs: V2_DISPATCH_TIMEOUT_MS,
+        }))
+        log.info('v2 dispatch tool registered')
+      } catch (error) {
+        if (!isDuplicateToolError(error)) {
+          log.warn(`注册 v2 入口 dispatch 工具失败（${String(agent.id)}）：${error?.message ?? error}`)
         }
       }
       try {

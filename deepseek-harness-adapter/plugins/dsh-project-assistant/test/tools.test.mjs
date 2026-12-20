@@ -122,6 +122,77 @@ test('bridge failures propagate and are not recorded as a result', async () => {
   assert.equal(recorded.length, 0)
 })
 
+test('a CCE next directive runs the next internal session and keeps the decision', async () => {
+  const nextCalls = []
+  const bridge = {
+    async call() {
+      return {
+        ok: true,
+        decision: 'delegate',
+        next: {
+          role: 'router',
+          sessionKey: 'channel-router:c1',
+          prompt: '请判断频道',
+          installationId: 'i1',
+          context: { route: 'channel', sourceEventId: 'e1' },
+          timeoutMs: 1234,
+        },
+      }
+    },
+  }
+  const binding = { role: 'router', route: 'project', installationId: 'i1', key: 'project-assistant:router:i1:project-router' }
+  const tools = createRoleTools({
+    role: 'router',
+    bridge,
+    getContext: () => binding,
+    onNext: async (next, meta) => {
+      nextCalls.push({ next, meta })
+      return { ok: true, sessionId: 'nested-session', finalText: 'done' }
+    },
+  })
+  const result = await tools.find((tool) => tool.name === 'router_decide').execute(
+    { kind: 'delegate', channelId: 'c1' },
+    {},
+  )
+  assert.equal(result.decision, 'delegate')
+  assert.deepEqual(result.nextResult, { ok: true, sessionId: 'nested-session', finalText: 'done' })
+  assert.equal(nextCalls.length, 1)
+  assert.equal(nextCalls[0].next.role, 'router')
+  assert.equal(nextCalls[0].next.sessionKey, 'channel-router:c1')
+  assert.equal(nextCalls[0].next.prompt, '请判断频道')
+  assert.equal(nextCalls[0].next.installationId, 'i1')
+  assert.deepEqual(nextCalls[0].next.context, { route: 'channel', sourceEventId: 'e1' })
+  assert.equal(nextCalls[0].next.timeoutMs, 1234)
+  assert.equal(nextCalls[0].meta.tool, 'router_decide')
+  assert.equal(nextCalls[0].meta.binding, binding)
+})
+
+test('a malformed CCE next directive is reported without losing the decision', async () => {
+  let called = false
+  const bridge = {
+    async call() {
+      return { ok: true, decision: 'delegate', next: { role: 'other', sessionKey: 'x', prompt: 'y' } }
+    },
+  }
+  const tools = createRoleTools({
+    role: 'router',
+    bridge,
+    getContext: () => ({ role: 'router', route: 'project' }),
+    onNext: async () => {
+      called = true
+      return { ok: true }
+    },
+  })
+  const result = await tools.find((tool) => tool.name === 'router_decide').execute(
+    { kind: 'delegate', channelId: 'c1' },
+    {},
+  )
+  assert.equal(result.decision, 'delegate')
+  assert.equal(called, false)
+  assert.equal(result.nextResult.ok, false)
+  assert.match(result.nextResult.error, /next\.role/)
+})
+
 test('the dispatch tool forwards role, key, prompt and context to the session orchestrator', async () => {
   const calls = []
   const tool = createDispatchTool({
@@ -151,6 +222,22 @@ test('the dispatch tool forwards role, key, prompt and context to the session or
   assert.equal(calls[0].prompt, '请判断')
   assert.deepEqual(calls[0].context, { route: 'channel' })
   assert.equal(calls[0].entrySessionId, 'external-session')
+})
+
+test('the dispatch tool can apply a default turn timeout', async () => {
+  const calls = []
+  const tool = createDispatchTool({
+    sessions: {
+      async dispatch(request) {
+        calls.push(request)
+        return { ok: true }
+      },
+    },
+    entrySessionId: 'external',
+    defaultTimeoutMs: 600_000,
+  })
+  await tool.execute({ role: 'router', sessionKey: 'r1', prompt: 'x' }, {})
+  assert.equal(calls[0].timeoutMs, 600_000)
 })
 
 test('the dispatch tool rejects missing required arguments', async () => {
