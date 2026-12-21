@@ -25,6 +25,7 @@ import { applyTools, TOOLS_PROMPT } from './src/tools.js'
 import { applyRecall } from './src/recall.js'
 import { applyCapture } from './src/capture.js'
 import { createLogger } from './src/log.js'
+import { createActorResolver, effectiveActorId } from './src/actor.js'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'dsh-agentarts-memory'
@@ -79,9 +80,10 @@ export function apply(ctx, rawConfig) {
   // The gateway keeps no sockets or timers between calls — every request owns
   // its own AbortSignal — so there is nothing to dispose when the plugin unloads.
   const gateway = new MemoryGateway(config)
+  const actorFor = createActorResolver(ctx)
 
   if (config.tools.enabled && readiness.ok) {
-    applyTools(ctx, gateway, config)
+    applyTools(ctx, gateway, config, actorFor)
     // Read the prompt registry without declaring a hard dependency on it, and
     // own the section with `ctx.effect` so unloading the plugin removes it.
     const systemPrompt = typeof ctx.get === 'function' ? ctx.get('systemPrompt') : undefined
@@ -100,14 +102,14 @@ export function apply(ctx, rawConfig) {
 
   // `tool` and `off` modes register no pre-step listener at all.
   if (config.recall.mode === 'auto') {
-    applyRecall(ctx, gateway, config, readiness)
+    applyRecall(ctx, gateway, config, readiness, actorFor)
   }
 
   if (config.capture.enabled) {
-    applyCapture(ctx, gateway, config, readiness, log)
+    applyCapture(ctx, gateway, config, readiness, log, actorFor)
   }
 
-  applyStatusCommand(ctx, config, readiness, gateway)
+  applyStatusCommand(ctx, config, readiness, gateway, actorFor)
 }
 
 /**
@@ -118,8 +120,9 @@ export function apply(ctx, rawConfig) {
  * @param {object} config - resolved configuration
  * @param {{ok: boolean, reason?: string}} readiness - activation readiness
  * @param {MemoryGateway} gateway - cloud gateway
+ * @param {(session: object|undefined) => string|null|undefined} actorFor - session actor resolver
  */
-function applyStatusCommand(ctx, config, readiness, gateway) {
+function applyStatusCommand(ctx, config, readiness, gateway, actorFor) {
   const reflect = ctx.reflect !== undefined && typeof ctx.reflect.get === 'function' ? ctx.reflect : undefined
   const commands =
     (reflect === undefined ? undefined : reflect.get('commands')) ??
@@ -133,6 +136,8 @@ function applyStatusCommand(ctx, config, readiness, gateway) {
     input: { hint: 'help | search <query>' },
     async handler(invocation) {
       const raw = String(invocation?.rawInput ?? '').trim()
+      const actorOverride = actorFor(invocation?.agent?.session)
+      const actorId = effectiveActorId(actorOverride, config)
 
       if (raw === 'help' || raw === 'capabilities') {
         return { kind: 'success', text: describeCapabilities(config, readiness) }
@@ -142,9 +147,11 @@ function applyStatusCommand(ctx, config, readiness, gateway) {
         const query = raw.slice('search '.length).trim()
         if (query === '') return { kind: 'error', text: 'usage: /agentarts search <query>' }
         try {
+          if (actorId === null) return { kind: 'error', text: 'memory actor is unavailable for this subagent session.' }
           const hits = await gateway.search(query, {
             topK: config.recall.topK,
             timeoutMs: config.timeoutMs,
+            actorId: actorOverride,
           })
           if (hits.length === 0) return { kind: 'success', text: 'no matching memory.' }
           const lines = hits.map((hit) => `- [${hit.score.toFixed(2)}] (${hit.strategyType || 'memory'}) ${hit.content}`)
@@ -156,7 +163,7 @@ function applyStatusCommand(ctx, config, readiness, gateway) {
 
       const lines = [
         `switches: ${describeSwitches(config)}`,
-        `space: ${config.spaceId === '' ? '(not set)' : config.spaceId} · region: ${config.region} · actor: ${config.actorId}`,
+        `space: ${config.spaceId === '' ? '(not set)' : config.spaceId} · region: ${config.region} · actor: ${actorId ?? '(unavailable)'}`,
         `status: ${readiness.ok ? 'ready' : `inactive — ${readiness.reason ?? 'not configured'}`}`,
         `endpoint: ${gateway.baseUrl}`,
         `session namespace: ${config.sessionIdPrefix}<dsh-session-id>`,

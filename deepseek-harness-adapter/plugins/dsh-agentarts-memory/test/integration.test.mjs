@@ -9,6 +9,7 @@ import { createServer } from 'node:http'
 
 import { apply } from '../index.js'
 import { resolveConfig } from '../src/config.js'
+import { actorSessionId } from '../src/gateway.js'
 
 const RECORD = { id: 'mem-1', content: '用户偏好 TypeScript 做新项目', strategy_type: 'user_preference' }
 
@@ -27,14 +28,15 @@ async function startStub(options = {}) {
       raw += chunk
     })
     request.on('end', () => {
+      const requestBody = raw === '' ? undefined : JSON.parse(raw)
       requests.push({
         method: request.method,
         url: request.url,
         authorization: request.headers.authorization,
-        body: raw === '' ? undefined : JSON.parse(raw),
+        body: requestBody,
       })
       response.writeHead(status, { 'content-type': 'application/json' })
-      response.end(JSON.stringify(body))
+      response.end(JSON.stringify(options.responseFor?.(requestBody) ?? body))
     })
   })
 
@@ -50,6 +52,7 @@ async function startStub(options = {}) {
 /** Minimal Cordis-shaped context that records registrations. */
 function makeCtx() {
   const log = { tools: [], listeners: [], sections: [], commands: [], effects: [] }
+  const actors = new WeakMap()
   const ctx = {
     on(name, handler) {
       log.listeners.push({ name, handler })
@@ -63,12 +66,13 @@ function makeCtx() {
     get(name) {
       if (name === 'systemPrompt') return { section: (section) => (log.sections.push(section), () => {}) }
       if (name === 'commands') return { register: (command) => (log.commands.push(command), () => {}) }
+      if (name === 'agentartsMemoryActor') return { forSession: (session) => actors.get(session) }
       return undefined
     },
     reflect: { get: () => undefined },
     tools: { register: (definition) => (log.tools.push(definition), () => {}) },
   }
-  return { ctx, log }
+  return { ctx, log, actors }
 }
 
 const userMessage = (text) => ({ content: [{ type: 'text', text }] })
@@ -351,7 +355,10 @@ test('huawei_memory_save queues a short-term message instead of a long-term reco
     assert.equal(stub.requests[0].body.id, 'memory-session-42')
     assert.equal(stub.requests[1].url, '/v1/core/spaces/space-1/sessions/memory-session-42/messages')
     assert.deepEqual(stub.requests[1].body.messages, [
-      { role: 'user', parts: [{ type: 'text', text: '用户偏好 TypeScript 做新项目' }] },
+      {
+        role: 'user', parts: [{ type: 'text', text: '用户偏好 TypeScript 做新项目' }],
+        actor_id: 'dsh-user', assistant_id: 'dsh',
+      },
     ])
     assert.equal(stub.requests[1].body.is_force_extract, true)
     assert.match(stub.requests[1].body.idempotency_key, /^save-/)
@@ -427,18 +434,18 @@ test('capture pushes turns when a session is disposed', async () => {
     const { ctx, log } = makeCtx()
     apply(ctx, CONFIGURED(stub.url, { recall: { enabled: false }, capture: { enabled: true }, tools: { enabled: false } }))
 
+    const sessionEvent = log.listeners.find((listener) => listener.name === 'session/event')
     const disposed = log.listeners.find((listener) => listener.name === 'session/disposed')
+    assert.ok(sessionEvent, 'capture must collect live session events')
     assert.ok(disposed, 'capture must listen for session/disposed')
 
-    disposed.handler({
-      id: 'session-1',
-      firstLiveSeq: 0,
-      seq: 2,
-      events: [
-        { type: 'user/message', data: { content: [{ type: 'text', text: '你好' }] } },
-        { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '你好，有什么可以帮你' }] } } },
-      ],
-    })
+    // Real DSH Sessions do not expose an `events` array. Only events published
+    // during this run are eligible; restored history is not replayed or re-uploaded.
+    const session = { id: 'session-1', seq: 2 }
+    sessionEvent.handler(session, { type: 'user/message', data: { content: [{ type: 'text', text: '你好' }] } })
+    sessionEvent.handler(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '你好，有什么可以帮你' }] } } })
+    disposed.handler(session)
+    disposed.handler(session) // A repeated disposal has no events left to duplicate.
 
     // The hook is fire-and-forget; wait for the two requests to land.
     for (let attempt = 0; attempt < 100 && stub.requests.length < 2; attempt += 1) {
@@ -449,9 +456,108 @@ test('capture pushes turns when a session is disposed', async () => {
     assert.equal(stub.requests[1].url, '/v1/core/spaces/space-1/sessions/memory-session-1/messages')
     assert.equal(stub.requests[1].body.idempotency_key, 'session-1:2')
     assert.deepEqual(stub.requests[1].body.messages, [
-      { role: 'user', parts: [{ type: 'text', text: '你好' }] },
-      { role: 'assistant', parts: [{ type: 'text', text: '你好，有什么可以帮你' }] },
+      { role: 'user', parts: [{ type: 'text', text: '你好' }], actor_id: 'dsh-user', assistant_id: 'dsh' },
+      { role: 'assistant', parts: [{ type: 'text', text: '你好，有什么可以帮你' }], actor_id: 'dsh-user', assistant_id: 'dsh' },
     ])
+  } finally {
+    delete process.env.STUB_MEMORY_KEY
+    await stub.close()
+  }
+})
+
+test('recall partitions identical queries and cached hits by session actor', async () => {
+  process.env.STUB_MEMORY_KEY = 'stub-key'
+  const stub = await startStub({
+    responseFor: (body) => ({
+      records: [{
+        record: { id: `memory-${body.actor_id}`, content: `private-${body.actor_id}`, strategy_type: 'semantic' },
+        score: 0.9,
+      }],
+    }),
+  })
+  try {
+    const { ctx, log, actors } = makeCtx()
+    apply(ctx, CONFIGURED(stub.url, {
+      recall: { mode: 'auto', minQueryChars: 1, cacheMs: 60000 }, tools: { enabled: false },
+    }))
+    const sessionA = { id: 'session-a' }
+    const sessionB = { id: 'session-b' }
+    actors.set(sessionA, 'user-a')
+    actors.set(sessionB, 'user-b')
+    const preStep = log.listeners.find((listener) => listener.name === 'agent/pre-step')
+    const next = async () => ({ kind: 'enter', messages: 'NEXT' })
+    const recall = (session, suffix = '') => preStep.handler({
+      agent: { session, id: `agent-${session.id}-${suffix}` }, messages: [userMessage('same question')],
+    }, next)
+
+    const [firstA, firstB] = await Promise.all([recall(sessionA, 'first'), recall(sessionB, 'first')])
+    assert.match(firstA.messages[0].content[0].text, /private-user-a/)
+    assert.doesNotMatch(firstA.messages[0].content[0].text, /private-user-b/)
+    assert.match(firstB.messages[0].content[0].text, /private-user-b/)
+    assert.doesNotMatch(firstB.messages[0].content[0].text, /private-user-a/)
+    assert.deepEqual(stub.requests.map((request) => request.body.actor_id).sort(), ['user-a', 'user-b'])
+
+    const [cachedA, cachedB] = await Promise.all([recall(sessionA, 'cached'), recall(sessionB, 'cached')])
+    assert.match(cachedA.messages[0].content[0].text, /private-user-a/)
+    assert.match(cachedB.messages[0].content[0].text, /private-user-b/)
+    assert.equal(stub.requests.length, 2, 'each actor reuses only its own cache entry')
+  } finally {
+    delete process.env.STUB_MEMORY_KEY
+    await stub.close()
+  }
+})
+
+test('search, save and capture keep each session actor on every cloud write', async () => {
+  process.env.STUB_MEMORY_KEY = 'stub-key'
+  const stub = await startStub()
+  try {
+    const { ctx, log, actors } = makeCtx()
+    apply(ctx, CONFIGURED(stub.url, {
+      recall: { mode: 'off' }, tools: { enabled: true }, capture: { enabled: true },
+    }))
+    const makeSession = (id) => ({ id, seq: 2 })
+    const sessionA = makeSession('local-a')
+    const sessionB = makeSession('local-b')
+    actors.set(sessionA, 'user-a')
+    actors.set(sessionB, 'user-b')
+    const search = log.tools.find((tool) => tool.name === 'huawei_memory_search')
+    const save = log.tools.find((tool) => tool.name === 'huawei_memory_save')
+    await Promise.all([
+      search.execute({ query: 'same query' }, { agent: { session: sessionA } }),
+      search.execute({ query: 'same query' }, { agent: { session: sessionB } }),
+      save.execute({ content: 'fact-A' }, { agent: { session: sessionA } }),
+      save.execute({ content: 'fact-B' }, { agent: { session: sessionB } }),
+    ])
+    const sessionEvent = log.listeners.find((listener) => listener.name === 'session/event')
+    const disposed = log.listeners.find((listener) => listener.name === 'session/disposed')
+    for (const session of [sessionA, sessionB]) {
+      sessionEvent.handler(session, {
+        type: 'user/message', data: { content: [{ type: 'text', text: `question-${session.id}` }] },
+      })
+      sessionEvent.handler(session, {
+        type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `answer-${session.id}` }] } },
+      })
+      disposed.handler(session)
+    }
+    for (let attempt = 0; attempt < 100 && stub.requests.filter((request) => request.url.endsWith('/messages')).length < 4; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+
+    const searches = stub.requests.filter((request) => request.url.endsWith('/memories/search'))
+    assert.deepEqual(searches.map((request) => request.body.actor_id).sort(), ['user-a', 'user-b'])
+    const messages = stub.requests.filter((request) => request.url.endsWith('/messages'))
+    assert.equal(messages.length, 4)
+    for (const [session, actorId] of [[sessionA, 'user-a'], [sessionB, 'user-b']]) {
+      const cloudId = actorSessionId('space-1', `memory-${session.id}`, actorId)
+      const creates = stub.requests.filter((request) => request.url.endsWith('/sessions') && request.body.actor_id === actorId)
+      assert.ok(creates.length >= 2)
+      assert.ok(creates.every((request) => request.body.id === cloudId))
+      const writes = messages.filter((request) => request.body.messages[0].actor_id === actorId)
+      assert.equal(writes.length, 2)
+      assert.ok(writes.every((request) => request.url.endsWith(`/${cloudId}/messages`)))
+      assert.ok(writes.every((request) => request.body.messages.every((message) =>
+        message.actor_id === actorId && message.assistant_id === 'dsh')))
+    }
   } finally {
     delete process.env.STUB_MEMORY_KEY
     await stub.close()

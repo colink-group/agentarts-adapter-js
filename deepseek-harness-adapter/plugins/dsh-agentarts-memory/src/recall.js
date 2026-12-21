@@ -20,6 +20,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { effectiveActorId } from './actor.js'
 
 /** Rough characters-per-token ratio used for the injection budget (conservative). */
 export const CHARS_PER_TOKEN = 3
@@ -120,21 +121,23 @@ export function createRecallMessage(text) {
  * @param {import('./gateway.js').MemoryGateway} gateway - cloud gateway
  * @param {object} config - resolved configuration
  * @param {{ok: boolean}} readiness - result of `checkReady` at activation
+ * @param {(session: object|undefined) => string|null|undefined} actorFor - exact-session actor resolver
  */
-export function applyRecall(ctx, gateway, config, readiness) {
+export function applyRecall(ctx, gateway, config, readiness, actorFor = () => undefined) {
   /** Per-agent set of already-injected memory texts, so a multi-step turn does not repeat itself. */
   const injected = new WeakMap()
-  /** Query → hits cache, shared across agents (the space is shared too). */
+  /** Actor + query → hits cache. Results must never cross user boundaries. */
   const cache = new Map()
 
-  const cacheKey = (query) => query.toLowerCase()
+  const cacheKey = (actorId, query) => JSON.stringify([actorId, query.toLowerCase()])
 
   /**
+   * @param {string} actorId
    * @param {string} query
    * @returns {Promise<Array<{content: string, score: number, strategyType: string}>>}
    */
-  const search = async (query) => {
-    const key = cacheKey(query)
+  const search = async (actorId, query) => {
+    const key = cacheKey(actorId, query)
     const now = Date.now()
     const cached = cache.get(key)
     if (cached !== undefined && now - cached.at < config.recall.cacheMs) return cached.hits
@@ -142,6 +145,7 @@ export function applyRecall(ctx, gateway, config, readiness) {
     const hits = await gateway.search(query, {
       topK: config.recall.topK,
       minScore: config.recall.minScore,
+      actorId,
     })
     if (cache.size > 200) cache.clear()
     cache.set(key, { at: now, hits })
@@ -152,11 +156,13 @@ export function applyRecall(ctx, gateway, config, readiness) {
     if (!readiness.ok || !config.recall.enabled) return next()
 
     try {
+      const agent = payload?.agent
+      const actorId = effectiveActorId(actorFor(agent?.session), config)
+      if (actorId === null) return next()
       const query = extractQuery(payload?.messages)
       if (query.length < config.recall.minQueryChars) return next()
 
-      const hits = await search(query)
-      const agent = payload?.agent
+      const hits = await search(actorId, query)
       let seen = agent === undefined ? undefined : injected.get(agent)
       if (agent !== undefined && seen === undefined) {
         seen = new Set()

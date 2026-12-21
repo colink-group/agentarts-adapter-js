@@ -22,6 +22,27 @@ export function apply(ctx) {
 
     const bySession = new Map()
     const turns = new Map()
+    // A Chat user override is bound to the exact top-level DSH Session object.
+    // WeakMap retention covers post-turn session/disposed capture without any
+    // process-global current user. Subagents inherit through their live ancestry.
+    const memoryActors = new WeakMap()
+    ctx.provide('agentartsMemoryActor', {
+        forSession(session) {
+            const visited = new Set()
+            let current = session
+            const subagent = session?.header?.origin === 'subagent'
+            while (typeof current === 'object' && current !== null) {
+                if (memoryActors.has(current)) return memoryActors.get(current)
+                const parentId = current.header?.parentSession
+                if (!parentId) return current.header?.origin === 'subagent' ? null : undefined
+                if (visited.has(parentId)) return null
+                visited.add(parentId)
+                current = sessions.get(parentId)
+                if (!current) return subagent ? null : undefined
+            }
+            return subagent ? null : undefined
+        },
+    })
     const sessions = ctx.sessions
     const skills = ctx.skills
     const requests = new Map()
@@ -113,6 +134,12 @@ export function apply(ctx) {
             }
             signal.throwIfAborted()
             if (turns.has(sessionId) || bySession.get(sessionId) !== agent || agent.status !== 'idle') return inactive
+            if (typeof payload?.memoryActorId === 'string' && payload.memoryActorId.trim() !== '') {
+                memoryActors.set(agent.session, payload.memoryActorId.trim())
+            } else {
+                // A later turn without a user must not inherit a previous turn's actor.
+                memoryActors.delete(agent.session)
+            }
             let restore
             try {
                 restore = JSON.parse(readFileSync(snapshotPath(sessionId), 'utf8'))

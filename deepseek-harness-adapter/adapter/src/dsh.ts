@@ -16,6 +16,10 @@ interface ManagedChatTurn {
     sessionId: string
     requestId: string
     query: string
+    /** X-HW-AgentGateway-User-Id, used only for memory in trusted gateway mode. */
+    userId?: string
+    /** Authentication mode of the current Managed Chat transport. */
+    authMode?: ProtocolAuthMode
     skills?: readonly string[]
     /** Requested project directory, resolved within the configured workspace. */
     cwd?: string
@@ -41,12 +45,17 @@ export class DshRunner implements HarnessRunner {
     private prepareCredentials: HostedDshConfig['prepareCredentials']
     private readonly preparePlaygroundDefaults: HostedDshConfig['preparePlaygroundDefaults']
     private credentialSetup?: Promise<void>
+    private readonly memoryUserIsolationEnabled: boolean
+    private readonly memoryActorIdLocked: boolean
     private readonly shutdown = new AbortController()
 
-    constructor({ prepareCredentials, preparePlaygroundDefaults, ...config }: HostedDshConfig,
+    constructor({ prepareCredentials, preparePlaygroundDefaults, memoryUserIsolationEnabled = false,
+        memoryActorIdLocked = false, ...config }: HostedDshConfig,
         private readonly playgroundCredentials: CredentialProvider = SdkCredentialProvider.fromRegion()) {
         this.prepareCredentials = prepareCredentials
         this.preparePlaygroundDefaults = preparePlaygroundDefaults
+        this.memoryUserIsolationEnabled = memoryUserIsolationEnabled
+        this.memoryActorIdLocked = memoryActorIdLocked
         this.runtime = new AcpRuntime(config, true)
     }
 
@@ -92,11 +101,15 @@ export class DshRunner implements HarnessRunner {
         const cwd = request.cwd === undefined ? undefined : await resolveProjectDir(workspace, request.cwd)
         await this.ensureCredentials(signal)
         const key = managedChatSessionKey(request.principal, request.sessionId)
+        // userId never changes the DSH conversation. It only selects this turn's
+        // memory actor when a trusted gateway has authenticated the caller.
+        const memoryActorId = !this.memoryActorIdLocked && this.memoryUserIsolationEnabled &&
+            request.authMode === 'trusted_gateway' ? request.userId : undefined
         return this.runtime.runTurn({ sessionId: key, assignedSessionId: request.sessionId, prompt: request.query, cwd },
             signal, { requestId: request.requestId,
                 resolveCwd: async directory => directory === cwd ? cwd : resolveProjectDir(workspace, directory),
                 committedTextOnly: true,
-                interactivePermissions: true, turnControl: true, skills: request.skills })
+                interactivePermissions: true, turnControl: true, skills: request.skills, memoryActorId })
             .catch(error => { throw toRuntimeError(error) })
     }
 

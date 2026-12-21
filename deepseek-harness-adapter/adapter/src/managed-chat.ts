@@ -223,6 +223,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner) {
             return startTurn(body.query, ctx, () => runner.runManagedTurn({
                 principal: ctx.principal, sessionId: ctx.sessionId, requestId: ctx.requestId,
                 query: body.query, cwd: body.project_dir || undefined, skills: body.skills,
+                userId: ctx.userId, authMode: mode,
             }, ctx.signal))
         },
         startPlayground(body, ctx) {
