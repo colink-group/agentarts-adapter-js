@@ -60,6 +60,31 @@ function textOf(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+function mentionItemsOf(event) {
+  const mentions = recordOf(event?.mentions)
+  return Array.isArray(mentions.items) ? mentions.items : []
+}
+
+/**
+ * A v2 Router may create/accept a Worker only for a message that is actually
+ * addressed to this assistant. A platform @ (addressed=true) or an explicit
+ * name in the text is required; a message that @s another person must never be
+ * accepted just because it asks a question or looks conversational.
+ */
+function assertReplyTarget(event, kind) {
+  if (kind !== 'accept' && kind !== 'delegate') return
+  const addressed = event?.addressed === true || event?.eventType === 'platform'
+  if (addressed) return
+  const text = textOf(event?.text)
+  const named = text.includes('灵犀') || text.includes('项目助手')
+  if (mentionItemsOf(event).length > 0) {
+    throw new Error('消息 @ 的是其他人，没有点名灵犀；不能接受或 delegate，请 ignore 或 stop')
+  }
+  if (!named) {
+    throw new Error('消息没有点名灵犀或项目助手；不能接受或 delegate，请 ignore 或 stop')
+  }
+}
+
 function requireText(value, message) {
   const text = textOf(value)
   if (!text) throw new Error(message)
@@ -130,6 +155,7 @@ function eventBlock(event, batchId) {
     `源事件 ID：${textOf(event.sourceEventId)}`,
     `批次 ID：${batchId ?? '（未提供）'}`,
     `事件类型：${eventType === 'platform' ? '@类事件（platform）' : '普通消息事件（channel）'}`,
+    `平台直接点名灵犀：${event.addressed === true || event.eventType === 'platform' ? '是' : '否'}`,
     `频道 ID：${textOf(event.channelId)}`,
     `话题 ID：${textOf(event.topicId)}`,
     `消息 ID：${textOf(event.messageId)}`,
@@ -148,7 +174,8 @@ function channelRouterPrompt(event, batchId, rules = []) {
     '这是项目助手从项目级 router 转来的频道事件。请只处理这一条：',
     '- 调用 router_decide 提交结论；本会话是频道级 router，不能 delegate。',
     '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。',
-    '- 消息明确对灵犀说话（包括不带 @ 直呼“灵犀”或“项目助手”）、向项目助手提问，或属于聊天/解释/问答/给建议时，也要 accept 交给 Worker 直接回复；Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
+    '- 只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
+    '- 如果消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop；不要因为它是聊天、问答、解释、建议或请求就接单。',
     '- 如果不该接单：kind="ignore" 或 kind="stop"。',
     '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
   ]
@@ -176,7 +203,7 @@ function workerPrompt(event, ticket, batchId) {
     '1. 用 worker_report 记录状态（例如 progress）。',
     '2. 用 reply 发送最终回复；sourceEventId 用本工单事件，message 是发给提问者的正文。',
     '3. 只有这张工单确实需要码道 CodeArts 或果办 OfficeAce 执行具体工作时，才用 worker_reply_draft 以触发者本人名义写一条待本人确认的草稿；正文要回应上面的消息，简洁中文，不超过 100 词。只是聊天、解释、问答、给建议等不需要执行方干活的，不要写草稿，直接回复已经足够。',
-    '4. 用户可能没有用平台 @，而是直接写“灵犀”或“项目助手”；只要消息明确叫你，也按这张工单直接用 reply 回复。',
+    '4. 只有平台直接点名灵犀，或消息正文明确点名“灵犀”或“项目助手”时，才用 reply 回复。若发现原消息 @ 的是其他人、正文没有点名灵犀或项目助手，不要调用 reply，用 worker_report(state="dropped", summary="消息未发给灵犀") 结束。',
     '5. 用 worker_report(state="ready", summary=...) 报告完成。',
   ]
   if (event.eventType === 'platform') {
@@ -326,6 +353,7 @@ export class ProjectTicketEngine {
     }
     const batch = await this.#batch()
     const event = eventFor(batch, context, args)
+    assertReplyTarget(event, kind)
     const installationId = installationOf(batch, event, context)
     const sourceEventId = textOf(event.sourceEventId)
     const batchId = textOf(context.batchId) || textOf(batch.batchId) || null

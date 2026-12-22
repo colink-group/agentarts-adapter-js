@@ -281,7 +281,8 @@ function batchQuery(batch: MachineBatch): string {
     return [
         '你收到一批 CCE Inbox 送达的项目频道事件。请按项目助手职责处理这批事件。',
         '当前会话是 Router 时，按系统指引调用 router_decide 提交 delegate/accept 等路由结论；最终回复由 Worker 会话发送，Router 不调用 reply。',
-        '明确对灵犀说话（包括不带 @ 直呼“灵犀”或“项目助手”）、向项目助手提问，或属于聊天/问答/解释/给建议的消息，即使不需要码道/果办执行，也必须交给 Worker 直接回复，不能以“应由灵犀直接回复”为由 ignore。',
+        '只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才把需要回复的消息交给 Worker 直接回复；明确点名灵犀的聊天/问答/解释/给建议也要交给 Worker，即使不需要码道/果办执行，也不能以“应由灵犀直接回复”为由 ignore。',
+        '消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不得 delegate/accept 或回复。',
         '当前会话有 reply 工具且需要最终回复某个事件时，调用原生工具 reply，传入该事件的 sourceEventId 和 message。每个 sourceEventId 只允许一条最终 reply；from 由 AA 服务端注入，不要自行填写 from 或目标。',
         '批次如下（JSON）：',
         JSON.stringify({

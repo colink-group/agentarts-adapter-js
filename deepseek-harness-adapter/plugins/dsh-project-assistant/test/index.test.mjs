@@ -141,7 +141,8 @@ test('v2 mode registers project-router tools without reply on external sessions'
     assert.match(external.sections[0].text, /你是项目 Router/)
     assert.match(external.sections[0].text, /每个 sourceEventId/)
     assert.match(external.sections[0].text, /不要调用 reply/)
-    assert.match(external.sections[0].text, /聊天.*delegate/)
+    assert.match(external.sections[0].text, /明确点名灵犀的聊天/)
+    assert.match(external.sections[0].text, /@ 的是其他人/)
     assert.match(external.sections[0].text, /不得以.*ignore/)
     assert.doesNotMatch(external.sections[0].text, /调用 reply 发送最终回复/)
     assert.doesNotMatch(external.sections[0].text, /project_assistant_dispatch/)
@@ -302,6 +303,7 @@ test('router prompts forbid reply and the Worker prompt requires it', () => {
   for (const binding of [{ route: 'project' }, { route: 'channel' }]) {
     const prompt = rolePrompt('router', binding)
     assert.match(prompt, /不要调用 reply/)
+    assert.match(prompt, /@ 的是其他人/)
     assert.match(prompt, /不得以.*ignore/)
     assert.doesNotMatch(prompt, /最终回复必须用 reply 发送/)
   }

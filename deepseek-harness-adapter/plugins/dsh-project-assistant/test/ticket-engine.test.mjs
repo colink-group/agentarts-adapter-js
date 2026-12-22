@@ -173,10 +173,36 @@ test('channel Router prompt sends chat addressed to 灵犀 to a Worker instead o
       projectContext(event),
     )
     assert.equal(delegate.decision, 'delegate')
-    assert.match(delegate.next.prompt, /不带 @ 直呼“灵犀”/)
-    assert.match(delegate.next.prompt, /聊天.*accept/)
+    assert.match(delegate.next.prompt, /平台直接点名灵犀/)
+    assert.match(delegate.next.prompt, /正文明确点名“灵犀”/)
+    assert.match(delegate.next.prompt, /明确点名灵犀的聊天/)
     assert.match(delegate.next.prompt, /不得以.*ignore/)
     assert.match(delegate.next.prompt, /Worker 直接回复/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('router_decide refuses to delegate/accept a message that @s another person', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'channel',
+    eventTypeLabel: '普通消息',
+    addressed: false,
+    text: '@陆正阳 看看呢',
+    mentions: { items: [{ target: { userId: 'user-2' }, display: '陆正阳' }] },
+  })
+  try {
+    const engine = engineFor(dir)
+    const ignored = await engine.call('router_decide', { kind: 'ignore' }, projectContext(event))
+    assert.equal(ignored.decision, 'ignore')
+    await assert.rejects(
+      engine.call('router_decide', { kind: 'delegate', channelId: 'channel-1' }, projectContext(event)),
+      /@ 的是其他人/,
+    )
+    await assert.rejects(
+      engine.call('router_decide', { kind: 'accept', title: '看看', scope: '看看' }, projectContext(event, { route: 'channel' })),
+      /@ 的是其他人/,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

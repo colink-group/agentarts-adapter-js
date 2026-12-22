@@ -59,15 +59,18 @@ Platform root session (v2 project Router):
 
 The root Router deliberately has **no** `reply` tool.
 
-Direct chat is still a Worker task. When a message explicitly addresses 灵犀
-or 项目助手 (including a plain-text “灵犀” without a platform @), asks the
-assistant a question, or is chat/explanation/advice, the project Router must
-`delegate` it and the channel Router must `accept` it. The Worker then replies
-with `reply`; it must not write a `worker_reply_draft` just because the message
-is conversational. Router sessions must not ignore such messages on the ground
-that no CodeArts/OfficeAce execution is needed or that “灵犀 will reply
-directly” — in v2 the Router is not a direct replier, and only the Worker can
-send the final reply.
+Direct chat is still a Worker task, but only when the message is actually
+addressed to 灵犀: either the platform addresses the App (`addressed=true`) or
+the text explicitly names “灵犀”/“项目助手”. Such a message—including plain-text
+chat, explanation, Q&A or advice without a platform @—must be delegated by the
+project Router and accepted by the channel Router; the Worker then replies with
+`reply` and must not write a `worker_reply_draft` just because it is
+conversational. The v2 plugin also rejects `delegate`/`accept` for a message
+that has no assistant address, including a message that @s another person
+(for example “@陆正阳 看看呢”), so the Router must `ignore`/`stop` it. Router
+sessions must not ignore an addressed chat on the ground that no
+CodeArts/OfficeAce execution is needed or that “灵犀 will reply directly” — in
+v2 only the Worker can send the final reply.
 
 Internal router sessions:
 
