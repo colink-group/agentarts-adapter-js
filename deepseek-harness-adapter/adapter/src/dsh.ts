@@ -128,6 +128,9 @@ export class DshRunner implements HarnessRunner {
                 const inherited = this.prepareCredentials && await this.preparePlaygroundDefaults?.({
                     model: body.model_config === undefined,
                     mcp: body.tools?.mcp_config === undefined,
+                    browser: body.tools?.browser === undefined,
+                    // The general interpreter plugin is disabled in Playground.
+                    codeInterpreter: false,
                 }, execution)
                 return { ...this.runtime.config, ...inherited }
             },

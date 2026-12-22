@@ -58,6 +58,7 @@ it('starts an isolated ACP turn with the selected resources and cleans up its fi
         const launch = JSON.parse(await readFile(snapshot, 'utf8'))
         expect(launch).toMatchObject({
             allowedTools: '[]', browser: 'debug-browser', interpreter: true,
+            generalInterpreterEnabled: 'false',
             mcp: [{ name: 'debug-mcp', url: 'https://mcp.example/mcp', authenticated: true }],
         })
         expect(launch.patch).toContain('https://proxy.example/inference/v1')
@@ -174,6 +175,45 @@ it.each(['hello', 'permission'])('stops the interpreter session after a Playgrou
         expect(stopSession).toHaveBeenCalledExactlyOnceWith(
             'debug-interpreter', 'debug-session-1', useApiKey ? 'interpreter-key' : undefined,
         )
+    } finally {
+        await rm(workspace, { recursive: true, force: true })
+    }
+})
+
+it('clears inherited resource env when Playground replaces a browser and disables the general interpreter', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'playground-resource-reset-'))
+    const snapshot = join(workspace, 'snapshot.json')
+    const defaults = loadConfig({
+        DSH_AGENT_CWD: workspace, AGENTRUN_DIR: workspace, DSH_ACP_COMMAND: process.execPath,
+        DSH_ACP_ARGS: JSON.stringify(acp),
+    })
+    Object.assign(defaults.acpEnv, {
+        FAKE_ACP_PLAYGROUND_SNAPSHOT: snapshot,
+        DSH_AGENTARTS_BROWSER_ID: 'browser-a',
+        DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: '{"mount_path":"/mnt/a"}',
+        DSH_AGENTARTS_BROWSER_API_KEY: 'key-a',
+        HUAWEICLOUD_SDK_BROWSER_API_KEY: 'sdk-key-a',
+        DSH_AGENTARTS_CODE_INTERPRETER_API_KEY: 'ci-key-a',
+        HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY: 'ci-sdk-key-a',
+        AGENTARTS_PLAYGROUND_INTERPRETER: '{"stale":true}',
+    })
+    const resolveApiKey = vi.fn()
+    try {
+        const turn = await runPlaygroundTurn({
+            query: 'hello', tools: { browser: { name: 'browser-b', endpoint: 'https://browser-b.example' } },
+        }, { defaults: async () => defaults, provider: { resolveApiKey },
+            requestId: 'resource-reset', signal: AbortSignal.timeout(10_000) })
+        expect(await turn.result).toMatchObject({ ok: true })
+        const launch = JSON.parse(await readFile(snapshot, 'utf8'))
+        expect(launch).toMatchObject({
+            browser: 'browser-b', interpreter: false, generalInterpreterEnabled: 'false',
+        })
+        for (const key of ['browserId', 'browserStorage', 'browserSdkApiKey',
+            'codeInterpreterApiKey', 'codeInterpreterSdkApiKey']) {
+            expect(launch[key], `${key} must not leak from resource A`).toBeUndefined()
+        }
+        expect(launch.browserApiKey).toBe('')
+        expect(resolveApiKey).not.toHaveBeenCalled()
     } finally {
         await rm(workspace, { recursive: true, force: true })
     }

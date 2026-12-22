@@ -21,6 +21,7 @@ import { parse } from 'yaml';
 
 import type {
   AdapterConfig,
+  AgentToolSettings,
   ConfigArgvOverrides,
   McpUpstream,
   MemorySettings,
@@ -48,6 +49,7 @@ export const KNOWLEDGE_BASE_CHILD_ENV: readonly string[] = [
 /** Environment values that hold JSON and are redacted field by field. */
 const JSON_ENV: readonly string[] = [
   AGENT_METADATA_ENV, AGENT_METADATA_ALIAS_ENV, 'DSH_KNOWLEDGE_BASE_CONFIG',
+  'DSH_AGENTARTS_BROWSER_STORAGE_CONFIG', 'DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG',
 ];
 
 function isRecord(value: unknown): value is UnknownRecord {
@@ -260,6 +262,45 @@ function normalizeMemory(metadata: UnknownRecord): MemorySettings | undefined {
   };
 }
 
+/** Extract one already-assembled tool config; no control-plane detail lookup is needed. */
+function normalizeAgentTool(
+  metadata: UnknownRecord,
+  key: 'browser_config' | 'code_interpreter_config',
+): AgentToolSettings | undefined {
+  const raw = metadata[key];
+  if (raw === undefined || raw === null) return undefined;
+  const source = `agent_metadata.${key}`;
+  const tool = requireRecord(raw, source);
+  const id = optionalString(tool, 'id', source);
+  const name = optionalString(tool, 'name', source);
+  const endpoint = optionalString(tool, 'endpoint', source);
+  if (!name) throw new Error(`${source}.name: required`);
+  if (!endpoint) throw new Error(`${source}.endpoint: required`);
+  const rawAuthType = optionalString(tool, 'auth_type', source) ?? 'API_KEY';
+  const authType = rawAuthType.toUpperCase();
+  if (authType !== 'API_KEY' && authType !== 'IAM') {
+    throw new Error(`${source}.auth_type: expected API_KEY or IAM`);
+  }
+  const credentialProviderName = optionalString(tool, 'credential_provider_name', source);
+  if (authType === 'API_KEY' && !credentialProviderName) {
+    throw new Error(`${source}.credential_provider_name: required when auth_type is API_KEY`);
+  }
+  const rawStorage = tool['storage_config'];
+  if (rawStorage !== undefined && !isRecord(rawStorage)) {
+    throw new Error(`${source}.storage_config: expected an object`);
+  }
+  return {
+    ...(id ? { id } : {}),
+    name,
+    endpoint,
+    authType,
+    // IAM must not emit or resolve a credential provider, even if malformed input contains one.
+    ...(authType === 'API_KEY' && credentialProviderName ? { credentialProviderName } : {}),
+    // Presence, including {}, is significant. Keep the original map and all unknown keys intact.
+    ...(rawStorage !== undefined ? { storageConfig: rawStorage as UnknownRecord } : {}),
+  };
+}
+
 function timeoutFromEnv(value: string | undefined): number | undefined {
   if (value === undefined || value === '') return undefined;
   const parsed = Number(value);
@@ -343,6 +384,8 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
     ...(skills ? { skills } : {}),
     mcps: normalizeMcpGateway(metadata),
     memory: normalizeMemory(metadata),
+    browser: normalizeAgentTool(metadata, 'browser_config'),
+    codeInterpreter: normalizeAgentTool(metadata, 'code_interpreter_config'),
     dsh: {
       cwd: dshCwd,
       dshHome,
@@ -431,6 +474,55 @@ export function buildChildEnv(
       const value = parentEnv[key];
       if (value) env[key] = value;
     }
+  }
+  if (config.browser !== undefined) {
+    const browser = config.browser;
+    env['DSH_AGENTARTS_BROWSER_ENABLED'] = 'true';
+    env['DSH_AGENTARTS_BROWSER_NAME'] = browser.name;
+    env['DSH_AGENTARTS_BROWSER_DATA_ENDPOINT'] = browser.endpoint;
+    env['AGENTARTS_BROWSER_DATA_ENDPOINT'] = browser.endpoint;
+    env['DSH_AGENTARTS_BROWSER_AUTH_TYPE'] = browser.authType;
+    if (browser.id !== undefined) env['DSH_AGENTARTS_BROWSER_ID'] = browser.id;
+    else delete env['DSH_AGENTARTS_BROWSER_ID'];
+    if (browser.storageConfig !== undefined) {
+      env['DSH_AGENTARTS_BROWSER_STORAGE_CONFIG'] = JSON.stringify(browser.storageConfig);
+    } else {
+      delete env['DSH_AGENTARTS_BROWSER_STORAGE_CONFIG'];
+    }
+    const browserApiKey = credentials?.browserApiKey;
+    for (const key of ['DSH_AGENTARTS_BROWSER_API_KEY', 'HUAWEICLOUD_SDK_BROWSER_API_KEY']) {
+      if (browser.authType === 'API_KEY' && browserApiKey !== undefined) env[key] = browserApiKey;
+      else delete env[key];
+    }
+  }
+  if (config.codeInterpreter !== undefined) {
+    const interpreter = config.codeInterpreter;
+    env['DSH_AGENTARTS_CODE_INTERPRETER_ENABLED'] = 'true';
+    env['DSH_AGENTARTS_CODE_INTERPRETER_NAME'] = interpreter.name;
+    env['DSH_AGENTARTS_CODE_INTERPRETER_DATA_ENDPOINT'] = interpreter.endpoint;
+    env['AGENTARTS_CODEINTERPRETER_DATA_ENDPOINT'] = interpreter.endpoint;
+    env['DSH_AGENTARTS_CODE_INTERPRETER_AUTH_TYPE'] = interpreter.authType;
+    // Non-secret optional local cap. DSH_ACP_CHILD_ENV is applied later and
+    // retains the final explicit override priority.
+    const idleTtlMs = parentEnv['DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS'];
+    if (idleTtlMs !== undefined) env['DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS'] = idleTtlMs;
+    if (interpreter.id !== undefined) env['DSH_AGENTARTS_CODE_INTERPRETER_ID'] = interpreter.id;
+    if (interpreter.storageConfig !== undefined) {
+      env['DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG'] = JSON.stringify(interpreter.storageConfig);
+    }
+    const interpreterApiKey = credentials?.codeInterpreterApiKey;
+    for (const key of [
+      'DSH_AGENTARTS_CODE_INTERPRETER_API_KEY',
+      'HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY',
+    ]) {
+      if (interpreter.authType === 'API_KEY' && interpreterApiKey !== undefined) env[key] = interpreterApiKey;
+      else delete env[key];
+    }
+  }
+  if ((config.browser !== undefined || config.codeInterpreter !== undefined) &&
+      env['HUAWEICLOUD_SDK_REGION'] === undefined) {
+    env['HUAWEICLOUD_SDK_REGION'] = parentEnv['HUAWEICLOUD_SDK_REGION'] ??
+      parentEnv['HUAWEICLOUD_REGION'] ?? parentEnv['OS_REGION_NAME'] ?? 'cn-southwest-2';
   }
   // dsh-agentarts-knowledge-base：平台下发的知识库清单，原样转发，由插件按
   // agent_metadata.knowledge_config 的格式解析；部署侧导出的同名变量优先。

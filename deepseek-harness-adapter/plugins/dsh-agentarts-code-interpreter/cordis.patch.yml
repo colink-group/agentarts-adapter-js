@@ -1,0 +1,17 @@
+# AgentArts code interpreter bundle. It is inert until a resource is configured.
+- insert:
+    - id: dsh-agentarts-code-interpreter
+      name: '@agentarts/dsh-agentarts-code-interpreter'
+      config:
+        enabled: auto
+        interpreterName: ''
+        authType: API_KEY
+        apiKey: ''
+        dataEndpoint: ''
+        region: ''
+        sessionTimeout: 900
+        # Optional shorter local cap; null follows each session's sessionTimeout.
+        idleTtlMs:
+        maxTextBytes: 16000
+        sdkPath: ''
+        debug: false

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "AgentArts code interpreter",
+    "description": "Execute Python or TypeScript, run sandbox commands, install packages, and upload, download or inspect files in a managed AgentArts code interpreter session.",
+    "detail": "docs/DETAIL.md"
+  }
+}

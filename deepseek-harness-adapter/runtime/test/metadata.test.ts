@@ -74,6 +74,11 @@ describe('managed harness configuration', () => {
         expect(config.acpEnv['UNRELATED_SECRET']).toBeUndefined()
     })
 
+    it('forwards the code interpreter idle cap to the child', () => {
+        const config = loadConfig({ DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS: '60000' })
+        expect(config.acpEnv['DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS']).toBe('60000')
+    })
+
     it('ignores removed mcp_gateway_config metadata and keeps only the explicit gateway URL', () => {
         const metadata = JSON.stringify({ mcp_gateway_config: { endpoint: 'https://removed.example/mcp' } })
         expect(loadConfig({ agent_metadata: metadata }).gateway.mcpUrl).toBeUndefined()

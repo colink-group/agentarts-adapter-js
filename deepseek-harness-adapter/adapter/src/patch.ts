@@ -135,6 +135,8 @@ interface HostPlugin {
   readonly package: string;
   readonly vendor: string;
   readonly source: string;
+  /** False for a runtime library that is not itself a DSH bundle. */
+  readonly bundle?: boolean;
   /** True when the bundle has runtime dependencies that must be installed by pnpm. */
   readonly withDependencies?: boolean;
   /** Asset list override; defaults to the standard Host plugin layout. */
@@ -143,6 +145,13 @@ interface HostPlugin {
 
 /** Host bundles vendored into the profile so DSH needs no registry install. */
 const HOST_PLUGINS: readonly HostPlugin[] = [
+  {
+    package: '@agentarts/harness-dsh-shared',
+    vendor: 'vendor/harness-dsh-shared',
+    source: '../../shared/',
+    bundle: false,
+    assets: ['package.json', 'dist', 'tool-storage.mjs', 'tool-storage.d.ts'],
+  },
   {
     package: '@agentarts/dsh-agentarts-memory',
     vendor: 'vendor/dsh-agentarts-memory',
@@ -165,6 +174,13 @@ const HOST_PLUGINS: readonly HostPlugin[] = [
     vendor: 'vendor/dsh-agentarts-browser',
     source: '../../plugins/dsh-agentarts-browser/',
     // The SDK browser client is a runtime dependency of this bundle.
+    withDependencies: true,
+  },
+  {
+    package: '@agentarts/dsh-agentarts-code-interpreter',
+    vendor: 'vendor/dsh-agentarts-code-interpreter',
+    source: '../../plugins/dsh-agentarts-code-interpreter/',
+    // The SDK code interpreter client is a runtime dependency of this bundle.
     withDependencies: true,
   },
   {
@@ -215,6 +231,7 @@ const HOST_PLUGIN_ASSETS = [
 
 /** Copy every zero-dependency Host bundle into the profile so DSH needs no registry install. */
 function materializeHostPlugins(profileDir: string, plugins: readonly HostPlugin[]): void {
+  const internalVendors = new Map(plugins.map((plugin) => [plugin.package, plugin.vendor]));
   for (const plugin of plugins) {
     const sourceDir = fileURLToPath(new URL(plugin.source, import.meta.url));
     const vendorDir = join(profileDir, plugin.vendor);
@@ -223,6 +240,21 @@ function materializeHostPlugins(profileDir: string, plugins: readonly HostPlugin
     for (const asset of plugin.assets ?? HOST_PLUGIN_ASSETS) {
       cpSync(join(sourceDir, asset), join(vendorDir, asset), { recursive: true });
     }
+    // workspace:* is meaningful only inside the monorepo. Vendor manifests must
+    // use sibling file: dependencies so npm/pnpm can install outside a checkout.
+    const manifestPath = join(vendorDir, 'package.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+    for (const section of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      const dependencies = manifest[section] as Record<string, string> | undefined;
+      if (!dependencies) continue;
+      for (const [name, version] of Object.entries(dependencies)) {
+        if (!version.startsWith('workspace:')) continue;
+        const target = internalVendors.get(name);
+        if (!target) throw new Error(`Cannot vendor workspace dependency ${name} for ${plugin.package}`);
+        dependencies[name] = `file:../${target.split('/').pop()}`;
+      }
+    }
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     // pnpm install turns moduleDir into a symlink; remove it before re-copying the directory,
     // otherwise cpSync fails with ERR_FS_CP_DIR_TO_NON_DIR.
     rmSync(moduleDir, { recursive: true, force: true });
@@ -271,7 +303,7 @@ export function materializeProfile(
   const expectedBundles = [
     '@deepseek-ai/dsh-base',
     '@deepseek-ai/dsh-acp-app',
-    ...HOST_PLUGINS.map((plugin) => plugin.package),
+    ...HOST_PLUGINS.filter((plugin) => plugin.bundle !== false).map((plugin) => plugin.package),
   ];
   const bundlesMatch =
     Array.isArray(bundles) &&

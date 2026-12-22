@@ -193,6 +193,51 @@ agent_metadata:
     expect(config.model.protocol).toBe(protocol);
   });
 
+  it('extracts assembled browser and code interpreter configs with opaque storage maps', () => {
+    const browserStorage = {
+      obs_bucket: [{ bucket_name: 'input', mount_path: '/mnt/obs', read_only: true }],
+      future_extension: { preserve: ['all', 'values'] },
+    };
+    const config = loadAdapterConfig({
+      env: {
+        agent_metadata: JSON.stringify({
+          browser_config: {
+            id: 'browser-001', name: 'headless-browser', endpoint: 'https://browser.example.com',
+            auth_type: 'API_KEY', credential_provider_name: 'browser-credentials',
+            storage_config: browserStorage,
+          },
+          code_interpreter_config: {
+            id: 'ci-001', name: 'python-interpreter', endpoint: 'https://ci.example.com',
+            auth_type: 'IAM', credential_provider_name: 'must-not-be-used', storage_config: {},
+          },
+        }),
+      },
+    });
+    expect(config.browser).toEqual({
+      id: 'browser-001', name: 'headless-browser', endpoint: 'https://browser.example.com',
+      authType: 'API_KEY', credentialProviderName: 'browser-credentials', storageConfig: browserStorage,
+    });
+    expect(config.codeInterpreter).toEqual({
+      id: 'ci-001', name: 'python-interpreter', endpoint: 'https://ci.example.com',
+      authType: 'IAM', storageConfig: {},
+    });
+  });
+
+  it('requires a credential provider for API_KEY tool configs and validates storage maps', () => {
+    expect(() => loadAdapterConfig({
+      env: { agent_metadata: JSON.stringify({
+        browser_config: { name: 'browser', endpoint: 'https://browser.example', auth_type: 'API_KEY' },
+      }) },
+    })).toThrow(/browser_config.credential_provider_name: required/);
+    expect(() => loadAdapterConfig({
+      env: { agent_metadata: JSON.stringify({
+        code_interpreter_config: {
+          name: 'ci', endpoint: 'https://ci.example', auth_type: 'IAM', storage_config: [],
+        },
+      }) },
+    })).toThrow(/code_interpreter_config.storage_config: expected an object/);
+  });
+
   it('rejects malformed config and unsafe --set paths', () => {
     expect(() => loadAdapterConfig({ env: { AGENT_METADATA: '[]' } })).toThrow(
       /expected an object/,

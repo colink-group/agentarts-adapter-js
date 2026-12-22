@@ -22,12 +22,13 @@ function copyBuild(source, target) {
         const sourceFile = join(file.parentPath, file.name)
         const targetFile = join(staging, target, relative(join(workspace, source), sourceFile))
         const contents = readFileSync(sourceFile, 'utf8')
-            .replace(/(['"])(@agentarts\/(?:harness-dsh-[\w-]+|dsh-agentarts-(?:a2a|agui)))\1/g, (specifier, quote, name) => {
-                const entry = internalEntries.get(name)
-                assert.ok(entry, `Unknown workspace import ${specifier} in ${sourceFile}`)
-                const path = relative(dirname(targetFile), entry).split(sep).join('/')
-                return `${quote}${path.startsWith('.') ? path : `./${path}`}${quote}`
-            })
+            .replace(/(\bfrom\s+)(['"])(@agentarts\/(?:harness-dsh-[\w-]+|dsh-agentarts-(?:a2a|agui)))\2/g,
+                (specifier, from, quote, name) => {
+                    const entry = internalEntries.get(name)
+                    assert.ok(entry, `Unknown workspace import ${specifier} in ${sourceFile}`)
+                    const path = relative(dirname(targetFile), entry).split(sep).join('/')
+                    return `${from}${quote}${path.startsWith('.') ? path : `./${path}`}${quote}`
+                })
             .replace(/^\/\/# sourceMappingURL=.*$/gm, '')
         mkdirSync(dirname(targetFile), { recursive: true })
         writeFileSync(targetFile, contents)
@@ -66,7 +67,8 @@ try {
     const profile = readJson(join(workspace, 'profile/package.json'))
     for (const dependency of Object.values(profile.dependencies)) {
         if (!dependency.startsWith('file:./vendor/')) continue
-        const plugin = `plugins/${dependency.slice('file:./vendor/'.length)}`
+        const vendor = dependency.slice('file:./vendor/'.length)
+        const plugin = vendor === 'harness-dsh-shared' ? 'shared' : `plugins/${vendor}`
         const metadata = readJson(join(workspace, plugin, 'package.json'))
         copy(`${plugin}/package.json`)
         for (const asset of metadata.files) {

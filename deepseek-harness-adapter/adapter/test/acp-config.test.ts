@@ -79,6 +79,79 @@ it('keeps explicit model selection and forwards allowed_tools into the child env
     expect(withTools.acpEnv.AGENTARTS_ALLOWED_TOOLS).toBe('["read","read_image"]')
 })
 
+it('resolves tool credentials before starting the tool plugins', async () => {
+    const resolveApiKey = vi.fn(async (provider: string) => provider + '-key')
+    const config = await loadHostedDshConfig({
+        agent_metadata: JSON.stringify({
+            browser_config: {
+                name: 'browser', endpoint: 'https://browser.example', auth_type: 'API_KEY',
+                credential_provider_name: 'browser-provider', storage_config: {},
+            },
+            code_interpreter_config: {
+                name: 'ci', endpoint: 'https://ci.example', auth_type: 'API_KEY',
+                credential_provider_name: 'ci-provider',
+            },
+        }),
+    }, { resolveApiKey })
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_API_KEY).toBeUndefined()
+    expect(config.acpEnv.HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY).toBeUndefined()
+    expect(resolveApiKey).not.toHaveBeenCalled()
+
+    const resolved = await config.prepareCredentials!('request-wat', new AbortController().signal)
+    expect(resolveApiKey.mock.calls).toEqual([
+        ['browser-provider', 'request-wat', expect.any(AbortSignal)],
+        ['ci-provider', 'request-wat', expect.any(AbortSignal)],
+    ])
+    expect(resolved.acpEnv).toMatchObject({
+        DSH_AGENTARTS_BROWSER_API_KEY: 'browser-provider-key',
+        HUAWEICLOUD_SDK_BROWSER_API_KEY: 'browser-provider-key',
+        DSH_AGENTARTS_CODE_INTERPRETER_API_KEY: 'ci-provider-key',
+        HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY: 'ci-provider-key',
+        DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: '{}',
+    })
+    expect(Object.values(resolved.acpEnv)).not.toContain('request-wat')
+})
+
+it('does not resurrect legacy browser values in the final ACP environment', async () => {
+    const resolveApiKey = vi.fn()
+    const config = await loadHostedDshConfig({
+        DSH_AGENTARTS_BROWSER_API_KEY: 'old-dsh-key',
+        HUAWEICLOUD_SDK_BROWSER_API_KEY: 'old-sdk-key',
+        DSH_AGENTARTS_BROWSER_ID: 'old-browser',
+        DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: '{"mount_path":"/old"}',
+        agent_metadata: JSON.stringify({
+            model_config: { name: 'm', api_key: 'inline' },
+            browser_config: { name: 'new-browser', endpoint: 'https://new.example', auth_type: 'IAM' },
+        }),
+    }, { resolveApiKey })
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_AUTH_TYPE).toBe('IAM')
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_NAME).toBe('new-browser')
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_DATA_ENDPOINT).toBe('https://new.example')
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_API_KEY).toBeUndefined()
+    expect(config.acpEnv.HUAWEICLOUD_SDK_BROWSER_API_KEY).toBeUndefined()
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_ID).toBeUndefined()
+    expect(config.acpEnv.DSH_AGENTARTS_BROWSER_STORAGE_CONFIG).toBeUndefined()
+    expect(resolveApiKey).not.toHaveBeenCalled()
+})
+
+it('forwards the code interpreter idle cap and preserves explicit child overrides', async () => {
+    const env = {
+        DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS: '60000',
+        agent_metadata: JSON.stringify({
+            model_config: { name: 'm', api_key: 'inline' },
+            code_interpreter_config: { name: 'ci', endpoint: 'https://ci.example', auth_type: 'IAM' },
+        }),
+    }
+    const config = await loadHostedDshConfig(env, { resolveApiKey: vi.fn() })
+    expect(config.acpEnv.DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS).toBe('60000')
+
+    const overridden = await loadHostedDshConfig({
+        ...env,
+        DSH_ACP_CHILD_ENV: '{"DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS":"30000"}',
+    }, { resolveApiKey: vi.fn() })
+    expect(overridden.acpEnv.DSH_AGENTARTS_CODE_INTERPRETER_IDLE_TTL_MS).toBe('30000')
+})
+
 it('times out a credential provider without waiting for an uninterruptible request', async () => {
     const resolveApiKey = vi.fn(() => new Promise<string>(() => {}))
     const config = await loadHostedDshConfig({

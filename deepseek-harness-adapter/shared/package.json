@@ -5,7 +5,11 @@
     "type": "module",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
-    "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+    "files": ["dist", "tool-storage.mjs", "tool-storage.d.ts"],
+    "exports": {
+        ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+        "./tool-storage": { "types": "./tool-storage.d.ts", "import": "./tool-storage.mjs" }
+    },
     "scripts": {
         "build": "tsc -p tsconfig.json",
         "test": "vitest run",

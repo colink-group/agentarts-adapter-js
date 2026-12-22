@@ -7,6 +7,7 @@ import {
 } from './credential.js'
 import { ADAPTER_ENV } from './adapter-env.js'
 import type { AdapterConfig } from './types.js'
+import { clearToolEnvironment } from './tool-env.js'
 
 type DeploymentCredentials = Pick<RuntimeConfig, 'acpEnv' | 'deployedMcpServers'>
 
@@ -107,9 +108,16 @@ function buildRuntimeConfig(config: AdapterConfig, env: NodeJS.ProcessEnv,
     // The profile embeds the normalized AgentArts endpoint. The legacy provider still reads its own base URL.
     const legacyBaseUrl = env.DEEPSEEK_BASE_URL || model?.base_url
     if (typeof legacyBaseUrl === 'string' && legacyBaseUrl) childEnv.DEEPSEEK_BASE_URL = legacyBaseUrl
+    const runtimeParentEnv = { ...env }
+    // buildChildEnv removes stale keys from its own overlay. Remove them from
+    // the parent read by loadConfig too, or childEnvironment resurrects them.
+    clearToolEnvironment(runtimeParentEnv, {
+        browser: config.browser !== undefined,
+        codeInterpreter: config.codeInterpreter !== undefined,
+    })
     return {
         ...loadConfig({
-            ...env,
+            ...runtimeParentEnv,
             // Runtime credentials are resolved above; do not re-read managed metadata here.
             agent_metadata: '{}',
             DSH_ACP_MODEL: env.DSH_ACP_MODEL || modelName,
