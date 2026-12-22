@@ -45,6 +45,7 @@ export class DshRunner implements HarnessRunner {
     private credentialSetup?: Promise<void>
     private readonly shutdown = new AbortController()
     private scopeRoot?: string
+    private scopeBinding?: BoundScope
     private layoutStarted = false
     private dshAttempted = false
 
@@ -90,12 +91,24 @@ export class DshRunner implements HarnessRunner {
             if (this.scopeRoot !== root) {
                 throw new RuntimeError('this sandbox is already bound to another scope', { code: 'scope_mismatch', statusCode: 409 })
             }
+            if (this.scopeBinding !== undefined &&
+                (this.scopeBinding.scopeId !== scope.scopeId ||
+                    this.scopeBinding.scopeKind !== scope.scopeKind ||
+                    this.scopeBinding.installationId !== scope.installationId)) {
+                throw new RuntimeError('this sandbox is already bound to another installation', { code: 'installation_mismatch', statusCode: 409 })
+            }
             return
         }
         await mkdir(root, { recursive: true, mode: 0o700 })
         await mkdir(join(root, 'workspace'), { recursive: true, mode: 0o700 })
         this.scopeRoot = root
+        this.scopeBinding = scope
         this.applyScopeRoot()
+    }
+
+    /** Scope/installation bound to this sandbox, when scope layout is active. */
+    get boundScope(): BoundScope | undefined {
+        return this.scopeBinding
     }
 
     /** Current DSH run-data root. Scope layout calls this after binding. */

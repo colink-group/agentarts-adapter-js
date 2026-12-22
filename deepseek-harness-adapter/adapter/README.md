@@ -36,6 +36,8 @@ AGENT_SERVER_PORT=18092 node adapter/dist/main.js
 
 绑定写入 `gateway/bindings/<平台会话键>.json`。重启后同一平台会话的请求可以不带安装/作用域头恢复到绑定作用域。一个沙箱只固定一个作用域，该沙箱内的 DSH 多个会话（入口、内部 router/worker、不同平台会话）共用同一个会话根；安装 ID 改变不影响作用域数据的落点。scope/installation 头只用于路由和数据落点，不是鉴权依据。
 
+启用作用域布局时，Adapter 还挂载只读 `GET /project-assistant/state`：未完成 scope 绑定返回 503 `SCOPE_UNBOUND`，绑定后从该 scope 的 DSH v4 会话投影 `tickets`、`reports`、`decisions`、`directReplies` 和 `sessions`。接口只返回白名单字段，不返回 reasoning、system、模型自由文本或 reply 正文；它不改变 scope 绑定。CCE 页面通过这个接口读取项目助手会话和工单状态。
+
 不设置 `DSH_DATA_LAYOUT` 时保持原有的 `<mount>/sessions` 与 `<mount>/.agentarts-managed-chat` 路径。旧路径数据不会迁移，也不会被作用域模式读取。
 
 Managed Chat 在完成请求校验和凭据解析后、启动 DSH 前先发送首帧 `chat.processing_status` 并保持 SSE，避免冷启动期间网关等不到首帧而超时。作用域布局下 session bootstrap 的等待预算为 30 秒（普通布局为 5 秒）。客户端必须按流式读取：首个响应头和 `chat.processing_status` 会先到，真实结果随后以 `chat.delta` / `chat.final` 到达；若 DSH 启动失败，则在已收到 `chat.processing_status` 之后收到 `chat.error`。缺少或无效的 WAT、非法项目目录等校验仍在 SSE 前返回 HTTP 401/502/400。
