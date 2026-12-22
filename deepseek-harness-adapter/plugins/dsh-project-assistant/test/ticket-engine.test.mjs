@@ -159,6 +159,29 @@ test('router_decide generates tickets and next locally without calling CCE role-
   }
 })
 
+test('channel Router prompt sends chat addressed to 灵犀 to a Worker instead of ignoring it', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'channel',
+    eventTypeLabel: '普通消息',
+    text: '灵犀给我讲个笑话',
+  })
+  try {
+    const engine = engineFor(dir)
+    const delegate = await engine.call(
+      'router_decide',
+      { kind: 'delegate', channelId: 'channel-1' },
+      projectContext(event),
+    )
+    assert.equal(delegate.decision, 'delegate')
+    assert.match(delegate.next.prompt, /不带 @ 直呼“灵犀”/)
+    assert.match(delegate.next.prompt, /聊天.*accept/)
+    assert.match(delegate.next.prompt, /不得以.*ignore/)
+    assert.match(delegate.next.prompt, /Worker 直接回复/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('ignore, unfinished and handback finish the reply status; handback updates the ticket', async () => {
   const { dir, event } = setupBatch()
   const calls = []

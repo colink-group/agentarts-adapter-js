@@ -148,6 +148,7 @@ function channelRouterPrompt(event, batchId, rules = []) {
     '这是项目助手从项目级 router 转来的频道事件。请只处理这一条：',
     '- 调用 router_decide 提交结论；本会话是频道级 router，不能 delegate。',
     '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。',
+    '- 消息明确对灵犀说话（包括不带 @ 直呼“灵犀”或“项目助手”）、向项目助手提问，或属于聊天/解释/问答/给建议时，也要 accept 交给 Worker 直接回复；Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
     '- 如果不该接单：kind="ignore" 或 kind="stop"。',
     '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
   ]
@@ -175,7 +176,8 @@ function workerPrompt(event, ticket, batchId) {
     '1. 用 worker_report 记录状态（例如 progress）。',
     '2. 用 reply 发送最终回复；sourceEventId 用本工单事件，message 是发给提问者的正文。',
     '3. 只有这张工单确实需要码道 CodeArts 或果办 OfficeAce 执行具体工作时，才用 worker_reply_draft 以触发者本人名义写一条待本人确认的草稿；正文要回应上面的消息，简洁中文，不超过 100 词。只是聊天、解释、问答、给建议等不需要执行方干活的，不要写草稿，直接回复已经足够。',
-    '4. 用 worker_report(state="ready", summary=...) 报告完成。',
+    '4. 用户可能没有用平台 @，而是直接写“灵犀”或“项目助手”；只要消息明确叫你，也按这张工单直接用 reply 回复。',
+    '5. 用 worker_report(state="ready", summary=...) 报告完成。',
   ]
   if (event.eventType === 'platform') {
     lines.push('这次是 @ 类事件：如确实需要执行方干活，草稿正文要 @ 执行方——代码需求 @码道 CodeArts，办公需求 @果办 OfficeAce；否则不要补草稿。')

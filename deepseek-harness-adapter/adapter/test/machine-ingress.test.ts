@@ -122,6 +122,10 @@ it('commits a batch into the Managed Chat conversation and records the server-si
         sessionId: 'machine-session-1',
         query: expect.stringContaining('source-event-1'),
     }), expect.any(AbortSignal))
+    const query = turn.run.mock.calls[0]?.[0]?.query as string
+    expect(query).toContain('router_decide')
+    expect(query).toContain('交给 Worker 直接回复')
+    expect(query).toContain('当前会话有 reply 工具且需要最终回复某个事件时')
 
     turn.finish('done')
     await vi.waitFor(async () => expect(await history()).toContain('source-event-1'))

@@ -115,7 +115,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
     jsonTool({
       name: 'router_decide',
       description:
-        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
+        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。消息明确对灵犀说话（包括不带 @ 直呼“灵犀”或“项目助手”）、聊天/问答/解释/给建议时，也要接受或 delegate 给 Worker 直接回复，不能以“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
       parameters: {
         type: 'object',
         properties: {
