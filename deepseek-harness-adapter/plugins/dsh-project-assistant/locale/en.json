@@ -1,4 +1,4 @@
 {
   "name": "Project Assistant",
-  "description": "Orchestrate router/worker DSH sessions and bridge their tools to CCE."
+  "description": "Orchestrate router/worker DSH sessions; tickets stay in the runtime and drafts/memories use CCE."
 }

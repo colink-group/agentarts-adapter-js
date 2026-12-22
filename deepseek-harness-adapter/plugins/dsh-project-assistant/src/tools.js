@@ -2,9 +2,10 @@
  * Model-facing tools.
  *
  * The six role tools keep the project assistant's established names and
- * argument shapes, but their execution is a thin bridge: validate the local
- * shape, POST to CCE, and return CCE's JSON object. No ledger, draft desk,
- * inbox, outbox, timer, or CoLink state is kept here.
+ * argument shapes. In v2 the ticket lifecycle runs inside the AA runtime;
+ * worker_reply_draft and worker_remember still forward to CCE. The v1 legacy
+ * path forwards all six through the configured CCE bridge. No inbox, outbox,
+ * timer or CoLink state is kept here.
  *
  * @module dsh-project-assistant/tools
  */
@@ -75,12 +76,12 @@ async function dispatchNext(response, { onNext, binding, tool, args, exec }) {
     const next = recordOf(response.next)
     const role = textOf(next.role)
     if (role !== 'router' && role !== 'worker') {
-      throw new Error('CCE next.role 只能是 router 或 worker')
+      throw new Error('next.role 只能是 router 或 worker')
     }
     const sessionKey = textOf(next.sessionKey)
-    if (!sessionKey) throw new Error('CCE next.sessionKey 不能为空')
+    if (!sessionKey) throw new Error('next.sessionKey 不能为空')
     const prompt = textOf(next.prompt)
-    if (!prompt) throw new Error('CCE next.prompt 不能为空')
+    if (!prompt) throw new Error('next.prompt 不能为空')
     const nextResult = await onNext({
       role,
       sessionKey,
@@ -114,7 +115,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
     jsonTool({
       name: 'router_decide',
       description:
-        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement）/ attach / stop / ignore；项目级 router：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。判不清就调 router_unfinished。一次只判这一批。',
+        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
       parameters: {
         type: 'object',
         properties: {
@@ -125,6 +126,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
           channelId: { type: 'string', description: 'delegate 时必填：交给哪个频道级 router' },
           channelName: { type: 'string', description: '频道展示名（可选）' },
           ticketId: { type: 'string', description: 'attach / stop 时指向那张工单' },
+          sourceEventId: { type: 'string', description: '项目 Router 会话逐条指明事件；频道级/Worker 上下文由插件注入' },
           rules: { type: 'array', items: { type: 'string' }, description: '命中的规则名' },
           note: { type: 'string', description: '给人看的路由理由（≤30 词）' },
         },
@@ -154,10 +156,13 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
     }),
     jsonTool({
       name: 'router_unfinished',
-      description: '这批判不清、缺信息，或者根本不该由你说。记「未完成」，由 CCE 重新排队（不假装判过）。',
+      description: '这批判不清、缺信息，或者根本不该由你说。记「未完成」，交给项目助手处理（不假装判过）。',
       parameters: {
         type: 'object',
-        properties: { reason: { type: 'string' } },
+        properties: {
+          reason: { type: 'string' },
+          sourceEventId: { type: 'string', description: '项目 Router 会话逐条指明事件；频道级/Worker 上下文由插件注入' },
+        },
         required: ['reason'],
       },
       run: (args, exec) => {
@@ -231,7 +236,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
     }),
     jsonTool({
       name: 'worker_handback',
-      description: '超出这张工单的授权范围：交回，由 CCE 交给项目级 router 重新分派、频道级 router 重新判。交回不是失败，是守规矩。',
+      description: '超出这张工单的授权范围：交回，由项目助手交给项目级 router 重新分派、频道级 router 重新判。交回不是失败，是守规矩。',
       parameters: {
         type: 'object',
         properties: { reason: { type: 'string' } },
@@ -276,7 +281,9 @@ export function createRoleTools({ role, bridge, getContext, record, onNext }) {
 }
 
 /**
- * Return the entry-session tool that fans an event out to an internal session.
+ * Return the v1 legacy entry-session tool that fans an event out to an
+ * internal session. v2 does not register it; the platform root session acts
+ * as the project Router and uses the router role tools directly.
  *
  * @param {{
  *   sessions: { dispatch: Function },
@@ -288,13 +295,13 @@ export function createDispatchTool({ sessions, entrySessionId, defaultTimeoutMs 
   return jsonTool({
     name: ENTRY_TOOL_NAME,
     description:
-      '把一条项目助手事件/任务派给内部 router 或 worker DSH 会话。需要 role、sessionKey 和 prompt；内部会话会通过 CCE 工具提交结果。同一 role + installationId + sessionKey 会复用同一个内部会话。',
+      'v1 兼容：把一条项目助手事件/任务派给内部 router 或 worker DSH 会话。需要 role、sessionKey 和 prompt；内部会话会通过项目助手工具提交结果。同一 role + installationId + sessionKey 会复用同一个内部会话。',
     parameters: {
       type: 'object',
       properties: {
         role: { type: 'string', enum: ['router', 'worker'], description: '内部会话角色' },
         sessionKey: { type: 'string', description: '稳定的内部会话键，例如 channel-router:<channelId> 或 worker-1' },
-        prompt: { type: 'string', description: '交给内部会话的完整事件/任务正文（CCE 已拼好的卡片或派工文本）' },
+        prompt: { type: 'string', description: '交给内部会话的完整事件/任务正文（项目助手事件卡片或派工文本）' },
         installationId: { type: 'string', description: '安装 ID（可选）' },
         context: {
           type: 'object',

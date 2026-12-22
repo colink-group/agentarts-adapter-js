@@ -1,0 +1,640 @@
+/**
+ * Project-assistant ticket lifecycle owned by the AA runtime.
+ *
+ * The v2 role tools used to forward router decisions, tickets, reports and
+ * handbacks to CCE. They now run here, inside the same DSH process as the
+ * router/worker sessions, and persist a small ledger under the scope workspace
+ * (`<workspace>/.aa-v2/project-assistant/tickets.json`). The adapter's read-only
+ * `/project-assistant/state` projection reads that ledger and merges it with
+ * historical session-log-derived tickets.
+ *
+ * Draft creation and project/ticket memories still belong to CCE and are not
+ * handled by this module.
+ *
+ * @module dsh-project-assistant/ticket-engine
+ */
+
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { readCurrentBatch } from './current-batch.js'
+
+export const TICKET_LIFECYCLE_TOOLS = Object.freeze(new Set([
+  'router_decide',
+  'router_unfinished',
+  'worker_report',
+  'worker_handback',
+]))
+
+export const TICKET_LEDGER_PARTS = Object.freeze(['.aa-v2', 'project-assistant', 'tickets.json'])
+
+const NEXT_TIMEOUT_MS = 10 * 60_000
+const REPORT_STATES = new Set([
+  'progress',
+  'waiting',
+  'ready',
+  'blocked',
+  'failed',
+  'dropped',
+])
+const TERMINAL_TICKET_STATES = {
+  ready: 'ready',
+  waiting: 'waiting',
+  blocked: 'blocked',
+  failed: 'failed',
+  dropped: 'dropped',
+}
+
+/** One in-process queue per ledger path; the DSH child is the only writer. */
+const ledgerLocks = new Map()
+
+export function ticketLedgerPath(baseDir) {
+  return resolve(baseDir, ...TICKET_LEDGER_PARTS)
+}
+
+function recordOf(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {}
+}
+
+function textOf(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function requireText(value, message) {
+  const text = textOf(value)
+  if (!text) throw new Error(message)
+  return text
+}
+
+function emptyLedger() {
+  return { version: 1, tickets: [], reports: [], decisions: [], handbacks: [] }
+}
+
+async function readLedger(path) {
+  let raw
+  try {
+    raw = JSON.parse(await readFile(path, 'utf8'))
+  } catch (error) {
+    if (error?.code === 'ENOENT') return emptyLedger()
+    throw error
+  }
+  const ledger = emptyLedger()
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return ledger
+  for (const key of ['tickets', 'reports', 'decisions', 'handbacks']) {
+    if (Array.isArray(raw[key])) {
+      ledger[key] = raw[key].filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    }
+  }
+  return ledger
+}
+
+async function writeLedger(path, ledger) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`
+  try {
+    await writeFile(temporary, `${JSON.stringify(ledger, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    })
+    await rename(temporary, path)
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
+  }
+}
+
+async function withLedger(path, fn) {
+  const tail = ledgerLocks.get(path) ?? Promise.resolve()
+  let release
+  const gate = new Promise((resolveGate) => {
+    release = resolveGate
+  })
+  const next = tail.then(() => gate, () => gate)
+  ledgerLocks.set(path, next)
+  await tail.catch(() => {})
+  try {
+    const ledger = await readLedger(path)
+    const result = await fn(ledger)
+    await writeLedger(path, ledger)
+    return result
+  } finally {
+    release()
+    if (ledgerLocks.get(path) === next) ledgerLocks.delete(path)
+  }
+}
+
+function eventBlock(event, batchId) {
+  const eventType = event.eventType === 'platform' ? 'platform' : 'channel'
+  const sender = recordOf(event.sender)
+  return [
+    `安装 ID：${textOf(event.installationId)}`,
+    `源事件 ID：${textOf(event.sourceEventId)}`,
+    `批次 ID：${batchId ?? '（未提供）'}`,
+    `事件类型：${eventType === 'platform' ? '@类事件（platform）' : '普通消息事件（channel）'}`,
+    `频道 ID：${textOf(event.channelId)}`,
+    `话题 ID：${textOf(event.topicId)}`,
+    `消息 ID：${textOf(event.messageId)}`,
+    `发送者：${textOf(sender.name)}（${textOf(sender.userId)}）`,
+    `事件时间：${textOf(event.occurredAt)}`,
+    '消息正文：',
+    String(event.text ?? ''),
+  ].join('\n')
+}
+
+function channelRouterPrompt(event, batchId, rules = []) {
+  const lines = [
+    '【灵犀 · 频道级 router 任务】',
+    eventBlock(event, batchId),
+    '',
+    '这是项目助手从项目级 router 转来的频道事件。请只处理这一条：',
+    '- 调用 router_decide 提交结论；本会话是频道级 router，不能 delegate。',
+    '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。',
+    '- 如果不该接单：kind="ignore" 或 kind="stop"。',
+    '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
+  ]
+  if (rules.length > 0) {
+    lines.push(
+      '',
+      '管理员配置的 Router 提示词（必须遵守；与上面的流程冲突时以本段为准）：',
+      ...rules.map((rule) => `- ${rule.name}：${rule.instruction}`),
+    )
+  }
+  return lines.join('\n')
+}
+
+function workerPrompt(event, ticket, batchId) {
+  const lines = [
+    '【灵犀 · Worker 工单】',
+    `工单：${ticket.ticketId}`,
+    `标题：${ticket.title}`,
+    `授权范围：${ticket.scope}`,
+    `回执：${ticket.acknowledgement ?? '（无）'}`,
+    '',
+    eventBlock(event, batchId),
+    '',
+    '请完成这张工单：',
+    '1. 用 worker_report 记录状态（例如 progress）。',
+    '2. 用 reply 发送最终回复；sourceEventId 用本工单事件，message 是发给提问者的正文。',
+    '3. 只有这张工单确实需要码道 CodeArts 或果办 OfficeAce 执行具体工作时，才用 worker_reply_draft 以触发者本人名义写一条待本人确认的草稿；正文要回应上面的消息，简洁中文，不超过 100 词。只是聊天、解释、问答、给建议等不需要执行方干活的，不要写草稿，直接回复已经足够。',
+    '4. 用 worker_report(state="ready", summary=...) 报告完成。',
+  ]
+  if (event.eventType === 'platform') {
+    lines.push('这次是 @ 类事件：如确实需要执行方干活，草稿正文要 @ 执行方——代码需求 @码道 CodeArts，办公需求 @果办 OfficeAce；否则不要补草稿。')
+  }
+  lines.push('最终回复由本 Worker 用 reply 发送；草稿仍由本人在 CoLink 确认，不能用草稿代替直接回复。')
+  return lines.join('\n')
+}
+
+function eventFor(batch, context, args = {}) {
+  // Internal project-router sessions receive sourceEventId from the dispatch
+  // binding. A platform root session that directly acts as the project router
+  // has no dispatch binding, so it may name the event itself (or fall back to
+  // the first event in the current batch).
+  const explicitSourceEventId = textOf(context.sourceEventId) || textOf(args.sourceEventId)
+  const eventCount = Array.isArray(batch.events) ? batch.events.length : 0
+  if (!explicitSourceEventId && eventCount > 1) {
+    throw new Error('多事件批次必须通过 sourceEventId 指明要处理的事件')
+  }
+  const sourceEventId = explicitSourceEventId
+    || textOf(batch.sourceEventId)
+    || textOf((batch.sourceEventIds ?? [])[0])
+    || textOf((batch.events ?? [])[0]?.sourceEventId)
+  if (!sourceEventId) throw new Error('context.sourceEventId 不能为空')
+  const batchId = textOf(context.batchId)
+  if (batchId && batch.batchId && batchId !== batch.batchId) {
+    throw new Error('context.batchId 与当前 AA 批次不一致')
+  }
+  const installationId = textOf(context.installationId)
+  if (installationId && batch.installationId && installationId !== batch.installationId) {
+    throw new Error('context.installationId 与当前 AA 批次不一致')
+  }
+  const event = (batch.events ?? []).find((item) => item?.sourceEventId === sourceEventId)
+  if (!event) {
+    throw new Error(`当前批次没有 sourceEventId ${sourceEventId} 的事件上下文`)
+  }
+  return event
+}
+
+function installationOf(batch, event, context) {
+  const installationId = textOf(context.installationId)
+    || textOf(event?.installationId)
+    || textOf(batch?.installationId)
+  if (!installationId) throw new Error('缺少 installationId，无法生成工单')
+  return installationId
+}
+
+function requireTicket(context, toolName) {
+  const ticketId = textOf(context.ticketId)
+  if (!ticketId) {
+    throw new Error(`没有工单上下文：${toolName} 只能在某个工单的会话里调`)
+  }
+  return ticketId
+}
+
+function decisionKey(installationId, sourceEventId, route, kind) {
+  return [installationId, sourceEventId, route, kind].join('\u0000')
+}
+
+function findDecision(ledger, installationId, sourceEventId, route, kind) {
+  const key = decisionKey(installationId, sourceEventId, route, kind)
+  return ledger.decisions.find((decision) => decisionKey(
+    textOf(decision.installationId),
+    textOf(decision.sourceEventId),
+    textOf(decision.route),
+    textOf(decision.kind),
+  ) === key) ?? null
+}
+
+/**
+ * Local ticket lifecycle engine. It receives the same tool/args/context shape
+ * as the old CCE role-tool endpoint and returns the same JSON result shape, so
+ * the existing tool wrappers and session-log state projection keep working.
+ */
+export class ProjectTicketEngine {
+  #baseDir
+  #config
+  #fetch
+  #now
+  #ledgerPath
+
+  /**
+   * @param {{
+   *   baseDir: string,
+   *   config: { appServiceUrl?: string, aaApiKey?: string, aaInstanceId?: string | null, requestTimeoutMs?: number },
+   *   fetchImpl?: typeof fetch,
+   *   now?: () => Date,
+   * }} options
+   */
+  constructor({ baseDir, config, fetchImpl = globalThis.fetch, now = () => new Date() }) {
+    this.#baseDir = baseDir
+    this.#config = config ?? {}
+    this.#fetch = fetchImpl
+    this.#now = now
+    this.#ledgerPath = ticketLedgerPath(baseDir)
+  }
+
+  async call(tool, args, context) {
+    const input = recordOf(args)
+    const ctx = recordOf(context)
+    switch (tool) {
+      case 'router_decide':
+        return this.#routerDecide(input, ctx)
+      case 'router_unfinished':
+        return this.#routerUnfinished(input, ctx)
+      case 'worker_report':
+        return this.#workerReport(input, ctx)
+      case 'worker_handback':
+        return this.#workerHandback(input, ctx)
+      default:
+        throw new Error(`AA 不处理这个工单生命周期工具：${tool}`)
+    }
+  }
+
+  async #batch() {
+    const batch = await readCurrentBatch(this.#baseDir)
+    if (!batch) {
+      throw new Error('当前没有 AA 机器入口送达的批次上下文；工单工具只能在批次会话里调用')
+    }
+    return batch
+  }
+
+  async #batchOrNull() {
+    try {
+      return await readCurrentBatch(this.#baseDir)
+    } catch {
+      return null
+    }
+  }
+
+  async #routerDecide(args, context) {
+    const kind = textOf(args.kind)
+    if (!['accept', 'attach', 'stop', 'ignore', 'delegate'].includes(kind)) {
+      throw new Error('kind 只能是 accept / attach / stop / ignore / delegate')
+    }
+    // The platform root session is the project-level router; defaulting to
+    // project keeps it usable without a separate entry dispatch session.
+    const route = textOf(context.route) || 'project'
+    if (route !== 'project' && route !== 'channel') {
+      throw new Error('context.route 必须是 project 或 channel')
+    }
+    if (kind === 'accept' && route !== 'channel') {
+      throw new Error('项目级 router 不能 accept：必须 delegate 给频道级 router')
+    }
+    if (kind === 'delegate' && route !== 'project') {
+      throw new Error('只有项目级 router 能 delegate')
+    }
+    const batch = await this.#batch()
+    const event = eventFor(batch, context, args)
+    const installationId = installationOf(batch, event, context)
+    const sourceEventId = textOf(event.sourceEventId)
+    const batchId = textOf(context.batchId) || textOf(batch.batchId) || null
+    const now = this.#now().toISOString()
+    let result
+    let finished = false
+
+    await withLedger(this.#ledgerPath, (ledger) => {
+      if (kind === 'accept') {
+        const existing = ledger.tickets.find((ticket) =>
+          textOf(ticket.installationId) === installationId
+          && textOf(ticket.sourceEventId) === sourceEventId)
+        if (existing) {
+          result = {
+            ok: true,
+            decision: 'accept',
+            duplicate: true,
+            ticketId: existing.ticketId,
+            ticket: existing,
+          }
+          return
+        }
+        const title = requireText(args.title, 'accept 必须带 title')
+        const scope = requireText(args.scope, 'accept 必须带 scope')
+        const acknowledgement = textOf(args.acknowledgement) || null
+        const sender = recordOf(event.sender)
+        const ticket = {
+          ticketId: `ticket:${randomUUID()}`,
+          installationId,
+          sourceEventId,
+          batchId,
+          channelId: textOf(event.channelId) || textOf(context.channelId),
+          topicId: textOf(event.topicId) || textOf(context.topicId) || null,
+          senderId: textOf(sender.userId) || textOf(context.senderId) || null,
+          senderIsBot: event.senderIsBot === true || context.senderIsBot === true,
+          title,
+          scope,
+          acknowledgement,
+          status: 'accepted',
+          createdAt: now,
+          updatedAt: now,
+        }
+        ledger.tickets.push(ticket)
+        ledger.decisions.push({
+          id: `decision:${randomUUID()}`,
+          installationId,
+          sourceEventId,
+          batchId,
+          route,
+          kind,
+          ticketId: ticket.ticketId,
+          args: { ...args },
+          createdAt: now,
+        })
+        result = {
+          ok: true,
+          decision: 'accept',
+          duplicate: false,
+          ticketId: ticket.ticketId,
+          ticket,
+          next: {
+            role: 'worker',
+            sessionKey: `worker:${ticket.ticketId}`,
+            prompt: workerPrompt(event, ticket, batchId),
+            installationId,
+            timeoutMs: NEXT_TIMEOUT_MS,
+            context: {
+              route: 'channel',
+              installationId,
+              sourceEventId,
+              batchId,
+              channelId: ticket.channelId,
+              topicId: ticket.topicId,
+              senderId: ticket.senderId,
+              senderIsBot: ticket.senderIsBot,
+              senderName: textOf(sender.name) || textOf(context.senderName),
+              ticketId: ticket.ticketId,
+              title: ticket.title,
+              scope: ticket.scope,
+              acknowledgement: ticket.acknowledgement,
+            },
+          },
+        }
+        return
+      }
+
+      if (kind === 'delegate') {
+        const channelId = requireText(args.channelId, 'delegate 必须带 channelId')
+        const eventChannelId = textOf(event.channelId)
+        if (eventChannelId && channelId !== eventChannelId) {
+          throw new Error('A channel-bound event can only be delegated to its own channel')
+        }
+        const existing = findDecision(ledger, installationId, sourceEventId, route, kind)
+        if (existing) {
+          result = { ok: true, decision: 'delegate', duplicate: true, channelId }
+          return
+        }
+        ledger.decisions.push({
+          id: `decision:${randomUUID()}`,
+          installationId,
+          sourceEventId,
+          batchId,
+          route,
+          kind,
+          ticketId: null,
+          args: { ...args },
+          createdAt: now,
+        })
+        const rules = Array.isArray(batch.routerInstructions) ? batch.routerInstructions : []
+        const sender = recordOf(event.sender)
+        result = {
+          ok: true,
+          decision: 'delegate',
+          duplicate: false,
+          channelId,
+          next: {
+            role: 'router',
+            sessionKey: `channel-router:${channelId}`,
+            prompt: channelRouterPrompt(event, batchId, rules),
+            installationId,
+            timeoutMs: NEXT_TIMEOUT_MS,
+            context: {
+              route: 'channel',
+              installationId,
+              sourceEventId,
+              batchId,
+              channelId,
+              topicId: textOf(event.topicId) || null,
+              senderId: textOf(sender.userId) || null,
+              senderIsBot: event.senderIsBot === true,
+              senderName: textOf(sender.name),
+              channelName: textOf(args.channelName) || null,
+            },
+          },
+        }
+        return
+      }
+
+      const existing = findDecision(ledger, installationId, sourceEventId, route, kind)
+      if (existing) {
+        result = { ok: true, decision: kind, duplicate: true }
+        finished = true
+        return
+      }
+      ledger.decisions.push({
+        id: `decision:${randomUUID()}`,
+        installationId,
+        sourceEventId,
+        batchId,
+        route,
+        kind,
+        ticketId: null,
+        args: { ...args },
+        createdAt: now,
+      })
+      result = { ok: true, decision: kind, duplicate: false }
+      finished = true
+    })
+
+    if (finished) {
+      await this.#reportFinished(batch, installationId, sourceEventId)
+    }
+    return result
+  }
+
+  async #routerUnfinished(args, context) {
+    const reason = requireText(args.reason, 'reason 不能为空')
+    const batch = await this.#batch()
+    const event = eventFor(batch, context, args)
+    const installationId = installationOf(batch, event, context)
+    await this.#reportFinished(batch, installationId, textOf(event.sourceEventId))
+    return {
+      ok: true,
+      status: 'unfinished',
+      reason,
+      route: textOf(context.route) || null,
+    }
+  }
+
+  async #workerReport(args, context) {
+    const ticketId = requireTicket(context, 'worker_report')
+    const state = textOf(args.state)
+    if (!REPORT_STATES.has(state)) {
+      throw new Error('state is not a known worker report state')
+    }
+    const summary = requireText(args.summary, 'summary 不能为空')
+    const humanAction = textOf(args.humanAction) || null
+    const batch = await this.#batchOrNull()
+    const installationId = textOf(context.installationId) || textOf(batch?.installationId)
+    if (!installationId) throw new Error('缺少 installationId，无法记录工单报告')
+    const now = this.#now().toISOString()
+    let report
+    let finished = false
+    let sourceEventId = ''
+
+    await withLedger(this.#ledgerPath, (ledger) => {
+      const ticket = this.#ticketFor(ledger, context, installationId, ticketId, batch, now)
+      sourceEventId = ticket.sourceEventId
+      report = {
+        reportId: `report:${randomUUID()}`,
+        installationId,
+        ticketId: ticket.ticketId,
+        state,
+        summary,
+        humanAction,
+        createdAt: now,
+      }
+      ledger.reports.push(report)
+      const nextStatus = TERMINAL_TICKET_STATES[state]
+      if (nextStatus) {
+        ticket.status = nextStatus
+        ticket.updatedAt = now
+        finished = true
+      }
+    })
+
+    if (finished) {
+      await this.#reportFinished(batch, installationId, sourceEventId)
+    }
+    return { ok: true, report }
+  }
+
+  async #workerHandback(args, context) {
+    const reason = requireText(args.reason, 'reason 不能为空')
+    const ticketId = requireTicket(context, 'worker_handback')
+    const batch = await this.#batchOrNull()
+    const installationId = textOf(context.installationId) || textOf(batch?.installationId)
+    if (!installationId) throw new Error('缺少 installationId，无法交回工单')
+    const now = this.#now().toISOString()
+    let sourceEventId = ''
+
+    await withLedger(this.#ledgerPath, (ledger) => {
+      const ticket = this.#ticketFor(ledger, context, installationId, ticketId, batch, now)
+      sourceEventId = ticket.sourceEventId
+      ticket.status = 'handback'
+      ticket.updatedAt = now
+      ledger.handbacks.push({
+        ticketId: ticket.ticketId,
+        installationId,
+        sourceEventId: ticket.sourceEventId,
+        at: now,
+      })
+    })
+
+    await this.#reportFinished(batch, installationId, sourceEventId)
+    return { ok: true, status: 'handback', ticketId, reason }
+  }
+
+  /**
+   * Worker sessions created before this migration still carry the CCE next
+   * context (ticketId/title/scope/...). Adopt such a ticket into the AA ledger
+   * on first report instead of failing the in-flight session.
+   */
+  #ticketFor(ledger, context, installationId, ticketId, batch, now) {
+    let ticket = ledger.tickets.find((item) =>
+      textOf(item.installationId) === installationId && textOf(item.ticketId) === ticketId)
+    if (!ticket) {
+      const sourceEventId = textOf(context.sourceEventId)
+      const channelId = textOf(context.channelId)
+      const title = textOf(context.title)
+      const scope = textOf(context.scope)
+      if (sourceEventId && channelId && title && scope) {
+        ticket = {
+          ticketId,
+          installationId,
+          sourceEventId,
+          batchId: textOf(context.batchId) || textOf(batch?.batchId) || null,
+          channelId,
+          topicId: textOf(context.topicId) || null,
+          senderId: textOf(context.senderId) || null,
+          senderIsBot: context.senderIsBot === true,
+          title,
+          scope,
+          acknowledgement: textOf(context.acknowledgement) || null,
+          status: 'accepted',
+          createdAt: now,
+          updatedAt: now,
+        }
+        ledger.tickets.push(ticket)
+      } else {
+        throw new Error('工单不存在：这张工单不是当前 AA 作用域创建的')
+      }
+    }
+    const contextSourceEventId = textOf(context.sourceEventId)
+    if (contextSourceEventId && contextSourceEventId !== ticket.sourceEventId) {
+      throw new Error('context.sourceEventId 与工单不一致')
+    }
+    return ticket
+  }
+
+  async #reportFinished(batch, installationId, sourceEventId) {
+    if (!sourceEventId) return
+    const base = textOf(this.#config.appServiceUrl)
+    const apiKey = textOf(this.#config.aaApiKey)
+    const aaInstanceId = textOf(batch?.aaInstanceId) || textOf(this.#config.aaInstanceId)
+    if (!base || !apiKey || !aaInstanceId) return
+    try {
+      const timeout = AbortSignal.timeout(this.#config.requestTimeoutMs ?? 15_000)
+      await this.#fetch(`${base}/agent/v1/reply-status`, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          authorization: `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+          'x-aa-instance-id': aaInstanceId,
+        },
+        body: JSON.stringify({ sourceEventId, status: 'finished' }),
+        signal: timeout,
+      })
+    } catch {
+      // The CoLink "finished" signal is advisory; the lifecycle result stays valid.
+    }
+  }
+}

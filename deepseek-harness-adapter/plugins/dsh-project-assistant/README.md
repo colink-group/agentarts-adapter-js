@@ -3,19 +3,25 @@
 Thin session orchestration for the project assistant. It keeps the DSH
 runtime focused on three jobs:
 
-1. expose a `project_assistant_dispatch` tool to the external entry session;
-2. create/reuse/resume internal router and worker DSH sessions inside the same
-   runtime instance;
-3. forward the six established role tools to a configurable CCE HTTP bridge.
+1. in v2, register project-router tools on the platform root session; only
+   Worker sessions receive the fixed `reply` tool. The v1
+   `project_assistant_dispatch` entry path remains for legacy paths;
+2. create/reuse/resume internal channel-router and worker DSH sessions inside
+   the same runtime instance;
+3. in v2, run the ticket lifecycle in the AA scope and forward only
+   `worker_reply_draft` / `worker_remember` to CCE; v1 legacy role tools
+   forward to the CCE HTTP bridge.
 
-It deliberately does **not** implement Inbox / Outbox / Timer, a ticket
-ledger, CoLink state, HTTP listeners, or a `webServer` dependency. Those remain
-outside AgentArts.
+It deliberately does **not** implement Inbox / Outbox / Timer, CoLink state,
+HTTP listeners, or a `webServer` dependency. Those remain outside AgentArts.
+In v2 the ticket ledger lives in the AA scope; CCE remains the source for
+Inbox/Outbox, drafts and memory.
 
 ## Multiple DSH sessions per runtime
 
-One AA runtime instance can serve many DSH sessions. The external session is
-the entry point; the plugin owns internal sessions whose IDs are derived from
+One AA runtime instance can serve many DSH sessions. In v2 the platform root
+session directly acts as the project Router; in v1 the external session is the
+entry point. The plugin owns internal sessions whose IDs are derived from
 `installationId + role + sessionKey`, for example:
 
 ```
@@ -24,8 +30,8 @@ project-assistant:worker:<installationId>:<workerId>
 ```
 
 The same key reuses the same DSH session. A persisted session is resumed after
-the live handle is gone. The plugin keeps no durable business state; CCE is the
-source of truth.
+the live handle is gone. In v2 the ticket ledger is durable in the AA scope;
+CCE remains the source of truth for Inbox/Outbox, drafts and memory.
 
 For a deployment with many active users, AgentArts runs many sandboxes: one
 runtime is one deployment, and a platform session ID selects a sandbox. Spread
@@ -39,15 +45,19 @@ sessions are resumed from disk on the next dispatch.
 DSH internal history is an optimization, not the source of truth. Without a
 shared SFS, a recreated sandbox starts with fresh internal sessions; CCE must
 be able to rebuild the prompt/context it sends, and the CCE bridge must itself
-scale horizontally (stateless pods, MySQL-backed Inbox/Outbox).
+scale horizontally (stateless pods, MySQL-backed Inbox/Outbox). The v2 ticket
+ledger is stored in the AA scope and is not rebuilt by CCE.
 
 ## Tools
 
-Entry session:
+Platform root session (v2 project Router):
 
 | Tool | Purpose |
 | --- | --- |
-| `project_assistant_dispatch` | Fan an event/task out to an internal `router` or `worker` session. Arguments: `role`, `sessionKey`, `prompt`, optional `installationId`, `context`, `timeoutMs`. |
+| `router_decide` | Submit project-level `delegate` / `attach` / `stop` / `ignore`. |
+| `router_unfinished` | Mark the batch unfinished. |
+
+The root Router deliberately has **no** `reply` tool.
 
 Internal router sessions:
 
@@ -60,14 +70,21 @@ Internal worker sessions:
 
 | Tool | Purpose |
 | --- | --- |
+| `reply` | Send the final CoLink reply for a source event. This is the only session role that receives it. |
 | `worker_report` | Report `progress` / `waiting` / `ready` / `blocked` / `failed` / `dropped`. |
 | `worker_reply_draft` | Ask CCE to create a draft in the triggerer's name. The plugin never confirms or sends it. |
 | `worker_remember` | Ask CCE to store a reusable project/ticket fact. |
 | `worker_handback` | Hand the ticket back to CCE. |
 
+Legacy v1 entry session:
+
+| Tool | Purpose |
+| --- | --- |
+| `project_assistant_dispatch` | Fan an event/task out to an internal `router` or `worker` session. |
+
 Tool argument shapes and the role constraints mirror the existing project
-assistant tools. The plugin validates local shape/context, then returns CCE's
-JSON object.
+assistant tools. The plugin validates local shape/context. In v2 the ticket
+tools write the AA-scoped ledger; only draft/memory tools call CCE.
 
 ## Configuration
 
@@ -147,14 +164,19 @@ this repository or image. It contains `appServiceUrl`, `aaApiKey`, an optional
 
 The v2 path registers:
 
-- the fixed native `reply` tool (`sourceEventId` + `message`), whose `from`
-  target is read from the server-written event target file;
+- project-router tools (`router_decide`, `router_unfinished`) on the platform
+  root session;
+- the fixed native `reply` tool (`sourceEventId` + `message`) only on Worker
+  sessions, whose `from` target is read from the server-written event target
+  file. Project and channel Router sessions never receive it;
 - tools discovered from `POST {appServiceUrl}/mcp` through a small stateless
   JSON-RPC client (`initialize` / `tools/list` / `tools/call`). Every request
   carries Bearer `aaApiKey` and `X-AA-Instance-Id`; tool calls send
   `_meta.sourceEventId`;
 - a short v2 system-prompt section. `reply` is deliberately not included in
   the MCP tool list, and normal MCP tool results do not pass through `reply`.
+  Router prompts explicitly forbid calling `reply`; the Worker prompt requires
+  it for the final reply.
 
 The AA machine ingress writes `.aa-v2/current-batch.json` and per-event
 `.aa-v2/events/<sha256(sourceEventId)>.json` files before the turn starts. The
@@ -169,7 +191,7 @@ target-to-session binder remain outside this plugin.
 
 The v1 CCE HTTP bridge and the v2 machine path are implemented in this plugin.
 v2 has been exercised locally and, on a test scope, against a remote AA runtime
-for machine ingress, fixed `reply`, and the CCE MCP platform tool
+for machine ingress, the Worker-only fixed `reply`, and the CCE MCP platform tool
 `colink_app_find`. The page/configuration backend, an independent target to
 session binder, selected-connector remote E2E, and real CoLink installation
 are still outside the verified scope. Without `PROJECT_ASSISTANT_CCE_URL`, v1

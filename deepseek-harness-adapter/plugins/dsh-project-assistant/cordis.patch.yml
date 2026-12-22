@@ -1,8 +1,9 @@
 # dsh-project-assistant bundle layer.
 #
-# This bundle only orchestrates DSH sessions and forwards the six role tools to
-# the CCE HTTP bridge. Inbox / Outbox / Timer and CoLink state stay outside the
-# runtime. The bridge endpoint is deployment configuration:
+# This bundle orchestrates DSH sessions. In v2 the ticket lifecycle runs in the
+# AA runtime; only the CCE-owned draft/memory tools use the CCE HTTP bridge.
+# Inbox / Outbox / Timer and CoLink state stay outside the runtime. The bridge
+# endpoint is deployment configuration:
 #
 #   PROJECT_ASSISTANT_CCE_URL       = http://cce.example/api
 #   PROJECT_ASSISTANT_CCE_TOKEN     = <bearer token>

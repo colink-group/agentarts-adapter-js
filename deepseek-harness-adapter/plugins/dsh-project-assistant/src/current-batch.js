@@ -3,7 +3,9 @@
  *
  * The AA machine ingress writes this file only after the session turn lock is
  * taken and just before the agent starts. Tool calls made during that turn use
- * the first source event as the MCP source context.
+ * the first source event as the MCP source context. The v2 ticket lifecycle
+ * engine also reads the full event payloads and the router instructions that
+ * CCE attached to the batch.
  *
  * @module dsh-project-assistant/current-batch
  */
@@ -11,6 +13,22 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { V2_STATE_DIR } from './v2-config.js'
+
+function records(value) {
+  return Array.isArray(value)
+    ? value.filter((item) => item !== null && typeof item === 'object' && !Array.isArray(item))
+    : []
+}
+
+function routerInstructionsOf(value) {
+  const out = []
+  for (const item of records(value)) {
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    const instruction = typeof item.instruction === 'string' ? item.instruction.trim() : ''
+    if (name && instruction) out.push({ name, instruction })
+  }
+  return out.slice(0, 100)
+}
 
 export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || process.cwd()) {
   let raw
@@ -21,15 +39,21 @@ export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || pr
     throw error
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const events = records(raw.events).filter((event) =>
+    typeof event.sourceEventId === 'string' && event.sourceEventId.trim())
+  const eventIds = events.map((event) => event.sourceEventId.trim())
   const sourceEventIds = Array.isArray(raw.sourceEventIds)
     ? raw.sourceEventIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim())
-    : []
-  if (!sourceEventIds.length) return null
+    : eventIds
+  const orderedIds = sourceEventIds.length ? sourceEventIds : eventIds
+  if (!orderedIds.length) return null
   return {
     batchId: typeof raw.batchId === 'string' ? raw.batchId : null,
-    sourceEventId: sourceEventIds[0],
-    sourceEventIds,
+    sourceEventId: orderedIds[0],
+    sourceEventIds: orderedIds,
     aaInstanceId: typeof raw.aaInstanceId === 'string' ? raw.aaInstanceId : null,
     installationId: typeof raw.installationId === 'string' ? raw.installationId : null,
+    events,
+    routerInstructions: routerInstructionsOf(raw.routerInstructions),
   }
 }

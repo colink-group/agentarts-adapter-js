@@ -1,10 +1,12 @@
 /**
  * Session orchestration inside one DSH process.
  *
- * One AA runtime instance may host many DSH sessions. The external session is
- * the entry point; this class creates/reuses/resumes the internal router and
- * worker sessions, keyed by installation + role + caller-provided session key.
- * It keeps only live handles and the current turn's binding in memory.
+ * One AA runtime instance may host many DSH sessions. In v2 the platform root
+ * session directly acts as the project Router; this class creates/reuses/
+ * resumes the internal channel-router and worker sessions, keyed by
+ * installation + role + caller-provided session key. v1 legacy entry dispatch
+ * still uses it for the internal project-router session. It keeps only live
+ * handles and the current turn's binding in memory.
  *
  * @module dsh-project-assistant/sessions
  */

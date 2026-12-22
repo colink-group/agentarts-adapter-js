@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { apply } from '../index.js'
+import { apply, registerWorkerReplyTool } from '../index.js'
+import { rolePrompt } from '../src/prompts.js'
 
 function withEnv(env, fn) {
   const previous = new Map()
@@ -112,7 +113,7 @@ test('works without a webServer service and reports a missing bridge', () => {
   assert.ok(warnings.some((warning) => /PROJECT_ASSISTANT_CCE_URL/.test(warning)))
 })
 
-test('v2 mode registers reply and dispatch on external sessions', async () => {
+test('v2 mode registers project-router tools without reply on external sessions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'project-assistant-index-v2-'))
   mkdirSync(join(dir, '.aa-v2'), { recursive: true })
   writeFileSync(join(dir, '.aa-v2', 'config.json'), JSON.stringify({
@@ -131,10 +132,17 @@ test('v2 mode registers reply and dispatch on external sessions', async () => {
       if (previous === undefined) delete process.env.DSH_AGENT_CWD
       else process.env.DSH_AGENT_CWD = previous
     }
-    assert.deepEqual(external.registered.map((tool) => tool.name), ['reply', 'project_assistant_dispatch'])
+    assert.deepEqual(
+      external.registered.map((tool) => tool.name),
+      ['router_decide', 'router_unfinished'],
+    )
     assert.equal(external.sections.length, 1)
     assert.equal(external.sections[0].name, 'project-assistant/v2')
-    assert.match(external.sections[0].text, /reply/)
+    assert.match(external.sections[0].text, /你是项目 Router/)
+    assert.match(external.sections[0].text, /每个 sourceEventId/)
+    assert.match(external.sections[0].text, /不要调用 reply/)
+    assert.doesNotMatch(external.sections[0].text, /调用 reply 发送最终回复/)
+    assert.doesNotMatch(external.sections[0].text, /project_assistant_dispatch/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -198,7 +206,7 @@ test('v2 mode registers CCE MCP tools and injects the current source event', asy
     }
     assert.deepEqual(
       external.registered.map((tool) => tool.name),
-      ['reply', 'project_assistant_dispatch', 'colink_app_find'],
+      ['router_decide', 'router_unfinished', 'colink_app_find'],
     )
     const tool = external.registered.find((item) => item.name === 'colink_app_find')
     const result = await tool.execute({ query: 'needle' }, {})
@@ -214,5 +222,84 @@ test('v2 mode registers CCE MCP tools and injects the current source event', asy
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v2 root session executes project routing locally without a dispatch tool', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-index-root-router-'))
+  mkdirSync(join(dir, '.aa-v2'), { recursive: true })
+  writeFileSync(join(dir, '.aa-v2', 'config.json'), JSON.stringify({
+    appServiceUrl: 'http://127.0.0.1:9',
+    aaApiKey: 'aa-key',
+    aaInstanceId: 'aa-instance',
+  }))
+  const event = {
+    sourceEventId: 'src_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    installationId: 'installation-1',
+    eventType: 'platform',
+    eventTypeLabel: '@类事件',
+    channelId: 'channel-1',
+    topicId: 'topic-1',
+    messageId: 'msg-1',
+    sender: { userId: 'user-1', name: 'Test User' },
+    senderIsBot: false,
+    text: '@项目助手 请整理发布事项',
+    occurredAt: '2026-12-21T01:00:00.000Z',
+  }
+  writeFileSync(join(dir, '.aa-v2', 'current-batch.json'), JSON.stringify({
+    batchId: 'batch-1',
+    installationId: 'installation-1',
+    aaInstanceId: 'aa-instance',
+    sourceEventIds: [event.sourceEventId],
+    events: [event],
+  }))
+  try {
+    const { listeners } = applyTo()
+    const created = listeners.get('agent/created')
+    const external = fakeAgent('root-session')
+    const previous = process.env.DSH_AGENT_CWD
+    process.env.DSH_AGENT_CWD = dir
+    try {
+      await created({ agent: external.agent })
+    } finally {
+      if (previous === undefined) delete process.env.DSH_AGENT_CWD
+      else process.env.DSH_AGENT_CWD = previous
+    }
+    assert.deepEqual(
+      external.registered.map((tool) => tool.name),
+      ['router_decide', 'router_unfinished'],
+    )
+    const decide = external.registered.find((tool) => tool.name === 'router_decide')
+    const result = await decide.execute(
+      { kind: 'ignore', sourceEventId: event.sourceEventId, note: '不接单' },
+      {},
+    )
+    assert.equal(result.decision, 'ignore')
+    const ledger = JSON.parse(readFileSync(join(dir, '.aa-v2', 'project-assistant', 'tickets.json'), 'utf8'))
+    assert.equal(ledger.decisions.length, 1)
+    assert.equal(ledger.decisions[0].route, 'project')
+    assert.equal(ledger.decisions[0].kind, 'ignore')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('only Worker sessions receive the final reply tool', () => {
+  const worker = fakeAgent('project-assistant:worker:installation-1:t1')
+  const v2 = {
+    enabled: true,
+    appServiceUrl: 'http://127.0.0.1:9',
+    aaApiKey: 'aa-key',
+  }
+  assert.equal(registerWorkerReplyTool(worker.agent.ctx, v2), true)
+  assert.deepEqual(worker.registered.map((tool) => tool.name), ['reply'])
+})
+
+test('router prompts forbid reply and the Worker prompt requires it', () => {
+  assert.match(rolePrompt('worker', {}), /最终回复必须用 reply 发送/)
+  for (const binding of [{ route: 'project' }, { route: 'channel' }]) {
+    const prompt = rolePrompt('router', binding)
+    assert.match(prompt, /不要调用 reply/)
+    assert.doesNotMatch(prompt, /最终回复必须用 reply 发送/)
   }
 })

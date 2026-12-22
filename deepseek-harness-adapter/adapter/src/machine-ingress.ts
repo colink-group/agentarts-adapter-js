@@ -32,6 +32,7 @@ interface MachineBatch {
     sessionId: string
     target: TargetRef
     events: Array<Record<string, unknown> & { sourceEventId: string }>
+    routerInstructions: Array<{ name: string; instruction: string }>
 }
 
 interface AcceptedBatch {
@@ -133,7 +134,11 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                             batchId: batch.batchId,
                             installationId: batch.installationId,
                             aaInstanceId: batch.aaInstanceId,
+                            sessionId: batch.sessionId,
+                            target: batch.target,
                             sourceEventIds: batch.events.map(event => event.sourceEventId),
+                            events: batch.events,
+                            routerInstructions: batch.routerInstructions,
                             updatedAt: now,
                         })
                     },
@@ -206,6 +211,7 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
         throw new ProtocolHttpError(400, 'INVALID_BATCH', 'events must be a non-empty array')
     }
     const target = parseTarget(body.target)
+    const routerInstructions = parseRouterInstructions(body.routerInstructions)
     const events = body.events.map((entry, index) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
             throw new ProtocolHttpError(400, 'INVALID_BATCH', `events[${index}] must be an object`)
@@ -219,7 +225,21 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
         }
         return { ...event, sourceEventId } as Record<string, unknown> & { sourceEventId: string }
     })
-    return { batchId, installationId, aaInstanceId, sessionId, target, events }
+    return { batchId, installationId, aaInstanceId, sessionId, target, events, routerInstructions }
+}
+
+function parseRouterInstructions(value: unknown): Array<{ name: string; instruction: string }> {
+    if (!Array.isArray(value)) return []
+    const out: Array<{ name: string; instruction: string }> = []
+    for (const entry of value) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+        const item = entry as Record<string, unknown>
+        const name = optionalString(item.name)
+        const instruction = optionalString(item.instruction)
+        if (name && instruction) out.push({ name, instruction })
+        if (out.length >= 100) break
+    }
+    return out
 }
 
 function parseTarget(value: unknown): TargetRef {

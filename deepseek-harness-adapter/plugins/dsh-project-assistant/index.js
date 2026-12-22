@@ -2,12 +2,16 @@
  * dsh-project-assistant — thin session orchestration for the project assistant.
  *
  * What this bundle owns:
- *   · a dispatch tool for external (entry) DSH sessions;
- *   · router/worker DSH sessions inside the same runtime instance;
- *   · the six role tools, forwarded to the CCE HTTP bridge.
+ *   · v1: a legacy entry dispatch tool for external DSH sessions;
+ *   · v2: the platform root session directly acts as the project Router, with
+ *     router tools; only Worker sessions own the reply tool;
+ *   · internal channel-router/worker DSH sessions inside the same runtime
+ *     instance;
+ *   · the six role tools. In v2 the ticket lifecycle and local ticket ledger
+ *     run in this runtime; only the CCE draft/memory tools use the HTTP bridge.
  *
- * What it deliberately does not own: Inbox / Outbox / Timer, the ticket
- * ledger, CoLink state, HTTP listeners, or any webServer dependency.
+ * What it deliberately does not own: Inbox / Outbox / Timer, CoLink state,
+ * HTTP listeners, or any webServer dependency.
  *
  * @module @agentarts/dsh-project-assistant
  */
@@ -18,10 +22,11 @@ import { readCurrentBatch } from './src/current-batch.js'
 import { createLogger } from './src/log.js'
 import { createMcpClient } from './src/mcp-client.js'
 import { createMcpToolDefinitions } from './src/mcp-tools.js'
-import { ENTRY_GUIDANCE, V2_ENTRY_GUIDANCE } from './src/prompts.js'
+import { ENTRY_GUIDANCE, V2_ROOT_ROUTER_GUIDANCE } from './src/prompts.js'
 import { createReplyTool } from './src/reply-tool.js'
+import { createProjectRoleBridge } from './src/role-bridge.js'
 import { ProjectSessions } from './src/sessions.js'
-import { ENTRY_TOOL_NAME, createDispatchTool, createRoleTools } from './src/tools.js'
+import { createDispatchTool, createRoleTools } from './src/tools.js'
 import { readV2Config } from './src/v2-config.js'
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -30,7 +35,7 @@ export const name = 'dsh-project-assistant'
 /** The agent registry is the one service this plugin cannot work without. */
 export const inject = ['agents']
 
-/** v2 routing may span entry -> project router -> channel router -> worker. */
+/** v2 routing may span project router (root) -> channel router -> worker. */
 const V2_DISPATCH_TIMEOUT_MS = 10 * 60_000
 
 function isInternalSession(agentId, prefix) {
@@ -42,9 +47,30 @@ function isDuplicateToolError(error) {
 }
 
 /**
+ * Only Worker sessions may send the final CoLink reply. Router sessions
+ * (project root and channel) deliberately never receive this tool.
+ *
+ * @param {object} agentCtx
+ * @param {object} v2
+ * @param {{ warn?: (message: string) => void }} [log]
+ */
+export function registerWorkerReplyTool(agentCtx, v2, log) {
+  if (!v2?.enabled) return false
+  try {
+    agentCtx.tools.register(createReplyTool({ config: v2 }))
+    return true
+  } catch (error) {
+    if (!isDuplicateToolError(error)) {
+      log?.warn?.(`注册 worker reply 工具失败：${error?.message ?? error}`)
+    }
+    return false
+  }
+}
+
+/**
  * Discover the CCE MCP tool catalogue for the admitted machine batch and
  * register it on the external DSH session. MCP discovery is best-effort: the
- * fixed reply tool must remain available even when CCE is temporarily down.
+ * Worker reply tool is registered separately and does not depend on this.
  */
 async function registerMcpTools({ agent, v2, log, signal }) {
   const baseDir = process.env.DSH_AGENT_CWD || process.cwd()
@@ -114,33 +140,24 @@ export function apply(ctx) {
   })
   const results = new Map()
 
+  // v2 internal sessions are channel routers and workers only. They never get
+  // a dispatch tool: the platform root session is the project Router, and the
+  // role tools' onNext callback dispatches the next channel-router/worker turn.
   const setup = async (agentCtx, binding) => {
     const v2 = readV2Config(process.env)
-    const roleBridge = v2.enabled
-      ? new CceBridge({
-          url: v2.appServiceUrl,
-          token: v2.aaApiKey,
-          timeoutMs: v2.requestTimeoutMs,
-          toolPath: '/agent/v1/role-tools/',
-          headers: v2.aaInstanceId ? { 'x-aa-instance-id': v2.aaInstanceId } : {},
-        })
-      : bridge
+    const roleBridge = createProjectRoleBridge({
+      v2Config: v2,
+      legacyBridge: bridge,
+      baseDir: process.env.DSH_AGENT_CWD || process.cwd(),
+    })
     const definitions = createRoleTools({
       role: binding.role,
       bridge: roleBridge,
       getContext: () => binding,
       record: (entry) => results.set(binding.key, entry),
-      onNext: (next, { binding: current, signal }) => sessions.dispatch({
-        role: next.role,
-        sessionKey: next.sessionKey,
-        prompt: next.prompt,
-        installationId: next.installationId ?? current.installationId ?? null,
-        context: next.context,
-        entrySessionId: current.entrySessionId ?? current.key ?? null,
-        timeoutMs: next.timeoutMs ?? V2_DISPATCH_TIMEOUT_MS,
-        signal,
-      }),
+      onNext: dispatchNext,
     })
+    if (binding.role === 'worker') registerWorkerReplyTool(agentCtx, v2, log)
     for (const definition of definitions) {
       try {
         agentCtx.tools.register(definition)
@@ -149,18 +166,6 @@ export function apply(ctx) {
         // tools. Treat only the duplicate as a no-op; real failures still surface.
         if (!isDuplicateToolError(error)) throw error
         log.warn(`tool ${definition.name} is already registered for ${binding.key}`)
-      }
-    }
-    if (v2.enabled) {
-      try {
-        agentCtx.tools.register(createDispatchTool({
-          sessions,
-          entrySessionId: String(binding.entrySessionId ?? binding.key ?? ''),
-          defaultTimeoutMs: V2_DISPATCH_TIMEOUT_MS,
-        }))
-      } catch (error) {
-        if (!isDuplicateToolError(error)) throw error
-        log.warn(`tool ${ENTRY_TOOL_NAME} is already registered for ${binding.key}`)
       }
     }
   }
@@ -175,32 +180,57 @@ export function apply(ctx) {
     log: (message) => log.warn(message),
   })
 
+  const dispatchNext = (next, { binding: current, signal }) => sessions.dispatch({
+    role: next.role,
+    sessionKey: next.sessionKey,
+    prompt: next.prompt,
+    installationId: next.installationId ?? current.installationId ?? null,
+    context: next.context,
+    entrySessionId: current.entrySessionId ?? current.key ?? null,
+    timeoutMs: next.timeoutMs ?? V2_DISPATCH_TIMEOUT_MS,
+    signal,
+  })
+
   ctx.on('agent/created', async ({ agent, signal }) => {
     if (!agent?.ctx || typeof agent.ctx.tools?.register !== 'function') return
     if (isInternalSession(agent.id, config.sessionPrefix)) return
 
     const v2 = readV2Config(process.env)
     if (v2.enabled) {
-      try {
-        agent.ctx.tools.register(createReplyTool({ config: v2 }))
-        log.info('v2 reply tool registered')
-      } catch (error) {
-        if (!isDuplicateToolError(error)) {
-          log.warn(`注册 reply 工具失败（${String(agent.id)}）：${error?.message ?? error}`)
+      // The platform root session itself is the project Router in v2. Register
+      // its router tools only; final replies belong to Worker sessions. There
+      // is no separate entry dispatch tool or internal project-router session.
+      const rootBinding = {
+        key: String(agent.id),
+        sessionId: String(agent.id),
+        role: 'router',
+        kind: 'router',
+        route: 'project',
+        sessionKey: 'project-router',
+        installationId: null,
+        entrySessionId: String(agent.id),
+      }
+      const rootBridge = createProjectRoleBridge({
+        v2Config: v2,
+        legacyBridge: bridge,
+        baseDir: process.env.DSH_AGENT_CWD || process.cwd(),
+      })
+      const rootTools = createRoleTools({
+        role: 'router',
+        bridge: rootBridge,
+        getContext: () => rootBinding,
+        onNext: dispatchNext,
+      })
+      for (const definition of rootTools) {
+        try {
+          agent.ctx.tools.register(definition)
+        } catch (error) {
+          if (!isDuplicateToolError(error)) {
+            log.warn(`注册 v2 项目 Router 工具 ${definition.name} 失败（${String(agent.id)}）：${error?.message ?? error}`)
+          }
         }
       }
-      try {
-        agent.ctx.tools.register(createDispatchTool({
-          sessions,
-          entrySessionId: String(agent.id),
-          defaultTimeoutMs: V2_DISPATCH_TIMEOUT_MS,
-        }))
-        log.info('v2 dispatch tool registered')
-      } catch (error) {
-        if (!isDuplicateToolError(error)) {
-          log.warn(`注册 v2 入口 dispatch 工具失败（${String(agent.id)}）：${error?.message ?? error}`)
-        }
-      }
+      log.info('v2 project router tools registered')
       try {
         const systemPrompt = agent.ctx.get?.('systemPrompt') ?? agent.ctx.systemPrompt
         if (typeof systemPrompt?.section === 'function' && typeof agent.ctx.effect === 'function') {
@@ -208,14 +238,14 @@ export function apply(ctx) {
             () => systemPrompt.section({
               name: 'project-assistant/v2',
               order: 200,
-              text: V2_ENTRY_GUIDANCE,
+              text: V2_ROOT_ROUTER_GUIDANCE,
               interpolate: false,
             }),
-            `${name}: v2 entry prompt`,
+            `${name}: v2 project router prompt`,
           )
         }
       } catch (error) {
-        log.warn(`注册 v2 入口提示失败（${String(agent.id)}）：${error?.message ?? error}`)
+        log.warn(`注册 v2 项目 Router 提示失败（${String(agent.id)}）：${error?.message ?? error}`)
       }
       await registerMcpTools({ agent, v2, log, signal })
       return

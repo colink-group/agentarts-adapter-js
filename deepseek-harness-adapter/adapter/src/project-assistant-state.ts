@@ -18,9 +18,10 @@ export const PROJECT_ASSISTANT_STATE_PATH = '/project-assistant/state'
 const SOURCE_EVENT_ID = /src_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
 const TERMINAL_TICKET_STATES = new Set(['ready', 'waiting', 'blocked', 'failed', 'dropped', 'handback'])
 const WORKSPACE_SUFFIXES = ['-workspace--', '-project-assistant-router--', '-project-assistant-worker--']
+const TICKET_LEDGER_PARTS = ['.aa-v2', 'project-assistant', 'tickets.json'] as const
 
 type RecordValue = Record<string, unknown>
-type SessionKind = 'entry' | 'router' | 'worker'
+type SessionKind = 'router' | 'worker'
 
 interface ToolCall {
     callId: string
@@ -65,6 +66,12 @@ interface DerivedDecision extends RecordValue {
 interface DerivedDirectReply extends RecordValue {
     sourceEventId: string
     at: string
+}
+
+interface TicketLedger {
+    tickets: RecordValue[]
+    reports: RecordValue[]
+    decisions: RecordValue[]
 }
 
 export interface ProjectAssistantState {
@@ -156,6 +163,97 @@ function parseResult(content: unknown): RecordValue | null {
     }
 }
 
+async function readTicketLedger(workspaceRoot: string): Promise<TicketLedger> {
+    const empty: TicketLedger = { tickets: [], reports: [], decisions: [] }
+    let raw: unknown
+    try {
+        raw = JSON.parse(await readFile(join(workspaceRoot, ...TICKET_LEDGER_PARTS), 'utf8'))
+    } catch {
+        return empty
+    }
+    const record = recordOf(raw)
+    if (!record) return empty
+    const list = (value: unknown): RecordValue[] => Array.isArray(value)
+        ? value.map(recordOf).filter((item): item is RecordValue => item !== null)
+        : []
+    return {
+        tickets: list(record.tickets),
+        reports: list(record.reports),
+        decisions: list(record.decisions),
+    }
+}
+
+function ledgerTicket(value: RecordValue): DerivedTicket | null {
+    const ticketId = textOf(value.ticketId)
+    const sourceEventId = textOf(value.sourceEventId)
+    const createdAt = isoTime(value.createdAt)
+    if (!ticketId || !sourceEventId || !createdAt) return null
+    return {
+        ticketId,
+        sourceEventId,
+        batchId: textOf(value.batchId) || null,
+        channelId: textOf(value.channelId) || null,
+        topicId: textOf(value.topicId) || null,
+        senderId: textOf(value.senderId) || null,
+        senderIsBot: value.senderIsBot === true,
+        title: textOf(value.title),
+        scope: textOf(value.scope),
+        acknowledgement: textOf(value.acknowledgement) || null,
+        status: textOf(value.status) || 'accepted',
+        createdAt,
+        updatedAt: isoTime(value.updatedAt) ?? createdAt,
+    }
+}
+
+function ledgerReport(value: RecordValue): DerivedReport | null {
+    const reportId = textOf(value.reportId)
+    const ticketId = textOf(value.ticketId)
+    const createdAt = isoTime(value.createdAt)
+    if (!reportId || !ticketId || !createdAt) return null
+    return {
+        reportId,
+        ticketId,
+        state: textOf(value.state),
+        summary: textOf(value.summary),
+        humanAction: textOf(value.humanAction) || null,
+        createdAt,
+    }
+}
+
+function ledgerDecision(value: RecordValue): DerivedDecision | null {
+    const id = textOf(value.id)
+    const sourceEventId = textOf(value.sourceEventId)
+    const createdAt = isoTime(value.createdAt)
+    if (!id || !sourceEventId || !createdAt) return null
+    return {
+        id,
+        sourceEventId,
+        batchId: textOf(value.batchId) || null,
+        route: textOf(value.route) || null,
+        kind: textOf(value.kind) || null,
+        ticketId: textOf(value.ticketId) || null,
+        args: safeArgs('router_decide', recordOf(value.args) ?? {}),
+        createdAt,
+    }
+}
+
+function decisionKeyOf(decision: RecordValue): string {
+    return [
+        textOf(decision.sourceEventId),
+        textOf(decision.route),
+        textOf(decision.kind),
+        textOf(decision.ticketId),
+    ].join('\u0000')
+}
+
+function looseDecisionKeyOf(decision: RecordValue): string {
+    return [
+        textOf(decision.sourceEventId),
+        textOf(decision.kind),
+        textOf(decision.ticketId),
+    ].join('\u0000')
+}
+
 function safeArgs(name: string, args: RecordValue): RecordValue {
     const allowed = name === 'router_decide'
         ? ['kind', 'title', 'scope', 'acknowledgement', 'note', 'channelId', 'reason']
@@ -179,10 +277,22 @@ function lineTime(line: RecordValue): unknown {
     return line.time
 }
 
-function classifySession(cwd: string): SessionKind {
+function classifySession(cwd: string): SessionKind | null {
     if (/\/project-assistant\/worker(?:\/|$)/.test(cwd)) return 'worker'
     if (/\/project-assistant\/router(?:\/|$)/.test(cwd)) return 'router'
-    return 'entry'
+    return null
+}
+
+function isRootProjectRouter(session: SessionMeta): boolean {
+    return session.kind === 'router'
+        && session.route === 'project'
+        && !session.id.includes(':project-router:')
+}
+
+function isLegacyInternalProjectRouter(session: SessionMeta): boolean {
+    return session.kind === 'router'
+        && session.route === 'project'
+        && session.id.includes(':project-router:')
 }
 
 function routeOf(sessionId: string): string | null {
@@ -232,14 +342,40 @@ async function sessionFiles(root: string): Promise<string[]> {
  * tools and the fixed reply tool are exposed; reasoning, system prompts and
  * free-form model output are never returned.
  */
-export async function readProjectAssistantState(root: string, scopeId: string): Promise<ProjectAssistantState> {
+export async function readProjectAssistantState(
+    root: string,
+    scopeId: string,
+    options: { workspaceRoot?: string } = {},
+): Promise<ProjectAssistantState> {
     const files = await sessionFiles(root)
+    const workspaceRoot = options.workspaceRoot ?? join(root, 'workspace')
+    const ledger = await readTicketLedger(workspaceRoot)
     const tickets = new Map<string, DerivedTicket>()
     const reports = new Map<string, DerivedReport>()
     const decisions = new Map<string, DerivedDecision>()
     const directReplies = new Map<string, DerivedDirectReply>()
     const handbacks = new Map<string, { at: string }>()
     const sessions: SessionMeta[] = []
+    const decisionKeys = new Set<string>()
+    const looseDecisionKeys = new Set<string>()
+
+    // The AA runtime owns the v2 ticket ledger. Historical tickets derived from
+    // DSH session logs stay visible; ledger rows win when both exist.
+    for (const value of ledger.tickets) {
+        const ticket = ledgerTicket(value)
+        if (ticket) tickets.set(ticket.ticketId, ticket)
+    }
+    for (const value of ledger.reports) {
+        const report = ledgerReport(value)
+        if (report) reports.set(report.reportId, report)
+    }
+    for (const value of ledger.decisions) {
+        const decision = ledgerDecision(value)
+        if (!decision) continue
+        decisions.set(decision.id, decision)
+        decisionKeys.add(decisionKeyOf(decision))
+        looseDecisionKeys.add(looseDecisionKeyOf(decision))
+    }
 
     for (const file of files) {
         let info
@@ -263,8 +399,22 @@ export async function readProjectAssistantState(root: string, scopeId: string): 
         const sessionId = textOf(header.id)
         if (!sessionId) continue
         const cwd = textOf(header.cwd)
-        const kind = classifySession(cwd)
-        const route = kind === 'router' ? routeOf(sessionId) : null
+        const classified = classifySession(cwd)
+        // The platform root session has no project-assistant workdir. It is a
+        // project Router only when its own log proves it called project-router
+        // tools; an old root entry session (dispatch/reply only) is parsed for
+        // its historical tickets and direct replies but is not exposed as a
+        // fourth session kind.
+        const rootProjectRouter = classified === null && lines.some((line) => {
+            if (line.type !== 'tool/call') return false
+            const callName = textOf(recordOf(line.data)?.name)
+            return callName === 'router_decide' || callName === 'router_unfinished'
+        })
+        const kind: SessionKind | null = classified
+            ?? (rootProjectRouter ? 'router' : null)
+        const route = kind === 'router'
+            ? (classified === 'router' ? routeOf(sessionId) : 'project')
+            : null
         const sessionTicketId = kind === 'worker' ? ticketIdOf(sessionId) : null
         const turnSources = new Map<string, Set<string>>()
         const turnBatches = new Map<string, Set<string>>()
@@ -329,13 +479,14 @@ export async function readProjectAssistantState(root: string, scopeId: string): 
                 if (result.ok !== true) continue
                 const ticket = recordOf(result.ticket)
                 const nextContext = recordOf(recordOf(result.next)?.context)
-                const sourceEventId = textOf(ticket?.sourceEventId)
-                    || turnSource
+                const sourceEventId = textOf(call.args.sourceEventId)
+                    || textOf(ticket?.sourceEventId)
                     || textOf(nextContext?.sourceEventId)
+                    || turnSource
                 if (!sourceEventId) continue
                 const ticketId = textOf(result.ticketId) || textOf(ticket?.ticketId)
                 const decisionId = stableId('decision', call.callId)
-                decisions.set(decisionId, {
+                const decision: DerivedDecision = {
                     id: decisionId,
                     sourceEventId,
                     batchId: textOf(nextContext?.batchId) || textOf(ticket?.batchId) || turnBatch || null,
@@ -344,7 +495,19 @@ export async function readProjectAssistantState(root: string, scopeId: string): 
                     ticketId: ticketId || null,
                     args: safeArgs(call.name, call.args),
                     createdAt: atIso,
-                })
+                }
+                const key = decisionKeyOf(decision)
+                const looseKey = looseDecisionKeyOf(decision)
+                // If a log-derived decision cannot prove its route (but the
+                // ledger can), match by source/kind/ticket to avoid showing
+                // the same decision twice.
+                const duplicate = decisionKeys.has(key)
+                    || (call.route === null && looseDecisionKeys.has(looseKey))
+                if (!duplicate) {
+                    decisions.set(decisionId, decision)
+                    decisionKeys.add(key)
+                    looseDecisionKeys.add(looseKey)
+                }
                 if (ticket && ticketId) {
                     if (!tickets.has(ticketId)) {
                         tickets.set(ticketId, {
@@ -373,14 +536,16 @@ export async function readProjectAssistantState(root: string, scopeId: string): 
                 const reportId = textOf(report?.reportId)
                 const ticketId = textOf(report?.ticketId)
                 if (!report || !reportId || !ticketId) continue
-                reports.set(reportId, {
-                    reportId,
-                    ticketId,
-                    state: textOf(report.state),
-                    summary: textOf(report.summary),
-                    humanAction: textOf(report.humanAction) || null,
-                    createdAt: isoTime(report.createdAt) ?? atIso,
-                })
+                if (!reports.has(reportId)) {
+                    reports.set(reportId, {
+                        reportId,
+                        ticketId,
+                        state: textOf(report.state),
+                        summary: textOf(report.summary),
+                        humanAction: textOf(report.humanAction) || null,
+                        createdAt: isoTime(report.createdAt) ?? atIso,
+                    })
+                }
                 continue
             }
 
@@ -407,16 +572,27 @@ export async function readProjectAssistantState(root: string, scopeId: string): 
             }
         }
 
-        sessions.push({
-            id: sessionId,
-            kind,
-            route,
-            createdAt: isoTime(header.createdAt),
-            lastActiveAt,
-            turns,
-            ticketId: sessionTicketId,
-            sourceEventCount: sessionSources.size,
-        })
+        if (kind !== null) {
+            sessions.push({
+                id: sessionId,
+                kind,
+                route,
+                createdAt: isoTime(header.createdAt),
+                lastActiveAt,
+                turns,
+                ticketId: sessionTicketId,
+                sourceEventCount: sessionSources.size,
+            })
+        }
+    }
+
+    // Once the platform root session proves it is the project Router, keep the
+    // old internal :project-router: sessions out of the session list. Their
+    // tickets/decisions/reports were already parsed above and remain visible.
+    if (sessions.some(isRootProjectRouter)) {
+        for (let index = sessions.length - 1; index >= 0; index -= 1) {
+            if (isLegacyInternalProjectRouter(sessions[index]!)) sessions.splice(index, 1)
+        }
     }
 
     for (const ticket of tickets.values()) {
@@ -471,7 +647,9 @@ export function mountProjectAssistantState(app: AgentArtsRuntimeApp, runner: Dsh
                 throw new ProtocolHttpError(503, 'SCOPE_UNBOUND', 'the project assistant scope is not bound yet')
             }
             try {
-                const state = await readProjectAssistantState(runner.dataRoot, scope.scopeId)
+                const state = await readProjectAssistantState(runner.dataRoot, scope.scopeId, {
+                    workspaceRoot: runner.runtime.config.workspaceCwd,
+                })
                 return new JsonResponse({ statusCode: 200, content: state })
             } catch (error) {
                 console.error('[project-assistant-state] projection failed', {

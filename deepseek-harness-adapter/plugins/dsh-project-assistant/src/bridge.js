@@ -1,7 +1,9 @@
 /**
  * Generic HTTP bridge to the CCE side of the project assistant.
  *
- * Contract (until the Inbox/Outbox review changes it):
+ * v2 only uses this bridge for the CCE-owned draft/memory tools
+ * (`worker_reply_draft`, `worker_remember`). The ticket lifecycle runs in the
+ * AA runtime. The v1 legacy path still forwards every role tool here.
  *
  *   POST {PROJECT_ASSISTANT_CCE_URL}/api/agent/tools/{toolName}
  *   Authorization: Bearer {PROJECT_ASSISTANT_CCE_TOKEN}
@@ -10,7 +12,7 @@
  *   { "tool": "router_decide", "args": {...}, "context": {...} }
  *
  * The response must be a JSON object. The bridge deliberately stores no
- * business state: every accepted call is CCE's responsibility.
+ * business state; the caller decides which side owns the tool.
  *
  * @module dsh-project-assistant/bridge
  */

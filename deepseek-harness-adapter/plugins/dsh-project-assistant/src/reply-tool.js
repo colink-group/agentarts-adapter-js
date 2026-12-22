@@ -49,7 +49,7 @@ export function createReplyTool({ config, baseDir = process.env.DSH_AGENT_CWD ||
   return jsonTool({
     name: V2_REPLY_TOOL_NAME,
     description:
-      '对一条来源事件提交唯一的最终 reply。sourceEventId 必须是本批次事件里的 ID；message 是发到 CoLink 的正文。from 由 AA 服务端注入，不要自行填写；每个 sourceEventId 只允许一条最终 reply。',
+      'Worker 会话的最终回复工具：对一条来源事件提交唯一的最终 reply。sourceEventId 必须是本批次事件里的 ID；message 是发到 CoLink 的正文。from 由 AA 服务端注入，不要自行填写；每个 sourceEventId 只允许一条最终 reply。',
     parameters: {
       type: 'object',
       properties: {

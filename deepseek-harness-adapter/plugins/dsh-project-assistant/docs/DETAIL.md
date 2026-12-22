@@ -4,17 +4,21 @@
 
 The bundle is a thin DSH Host plugin. It owns:
 
-- `agent/created` registration of the entry tool and its prompt section;
+- in v2, registration of project-router tools on the platform root session and
+  the fixed `reply` tool only on Worker sessions; the v1 entry tool remains for
+  legacy paths;
 - live DSH session handles for internal router/worker sessions;
-- validation and forwarding of the six role tools to CCE.
+- validation and execution of the role tools. In v2 the ticket lifecycle is
+  written to the AA scope; only draft/memory tools call CCE.
 
 It owns none of:
 
-- Inbox / Outbox / Timer, trigger storage, ticket lifecycle, or draft storage;
+- Inbox / Outbox / Timer, trigger storage, or draft storage;
 - CoLink credentials, CoLink API calls, or platform event signatures;
 - HTTP listeners, page assets, or a `webServer` service;
-- durable business results. The in-memory `results` map is only the last
-  successful role-tool call of the current internal turn.
+- durable business results beyond the v2 AA-scoped ticket ledger. The
+  in-memory `results` map is only the last successful role-tool call of the
+  current internal turn.
 
 ## Session lifecycle
 
@@ -51,7 +55,10 @@ Each internal session gets only its role's tools:
 
 - router: `router_decide`, `router_unfinished`;
 - worker: `worker_report`, `worker_reply_draft`, `worker_remember`,
-  `worker_handback`.
+  `worker_handback`, and the fixed `reply` tool.
+
+The platform root session in v2 is the project Router and gets
+`router_decide` / `router_unfinished` only; it never gets `reply`.
 
 After a successful bridge call, the plugin stores
 `{ tool, args, response }` under the session ID. `project_assistant_dispatch`
@@ -61,13 +68,15 @@ to a session event or local ledger.
 
 Local validation is intentionally limited to the existing role contract:
 router `accept`/`delegate` restrictions, required ticket/sender context,
-report states, and non-empty text. CCE remains responsible for the actual
-ticket, draft, and routing semantics.
+report states, and non-empty text. In v2 the ticket lifecycle is local to the
+AA scope; CCE remains responsible for draft and memory semantics.
 
 ## Entry tool
 
-`project_assistant_dispatch` is registered on every external session. Sessions
-whose IDs start with `<sessionPrefix>:` are internal and do not receive it.
+`project_assistant_dispatch` is the v1 entry tool. In v2 the platform root
+session is the project Router and receives `router_decide` /
+`router_unfinished` instead. Sessions whose IDs start with
+`<sessionPrefix>:` are internal and do not receive the entry tool.
 
 The tool forwards:
 
@@ -121,6 +130,6 @@ new dispatch.
 
 The unit tests cover config parsing, the HTTP contract, tool validation and
 recording, session create/reuse/resume, multi-session fan-out, idle-handle
-eviction, result capture, binding isolation, and entry-tool registration. They
-use fake agents and local HTTP servers; no model or real CCE endpoint is
-required.
+eviction, result capture, binding isolation, entry/router/worker tool
+registration, and the rule that only Worker sessions receive `reply`. They use
+fake agents and local HTTP servers; no model or real CCE endpoint is required.

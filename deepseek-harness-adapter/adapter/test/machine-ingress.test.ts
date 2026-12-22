@@ -55,6 +55,7 @@ function batch(overrides: Record<string, unknown> = {}) {
         aaInstanceId: 'aa-instance-1',
         sessionId: 'machine-session-1',
         target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+        routerInstructions: [{ name: '只处理发布', instruction: '非发布事项一律忽略。' }],
         events: [{
             sourceEventId: 'source-event-1',
             installationId: 'installation-1',
@@ -139,6 +140,8 @@ it('commits a batch into the Managed Chat conversation and records the server-si
     expect(currentBatch).toMatchObject({
         batchId: 'batch-1',
         sourceEventIds: ['source-event-1'],
+        events: [expect.objectContaining({ sourceEventId: 'source-event-1', text: 'please check the release' })],
+        routerInstructions: [{ name: '只处理发布', instruction: '非发布事项一律忽略。' }],
     })
 })
 
