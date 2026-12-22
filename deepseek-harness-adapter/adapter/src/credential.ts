@@ -29,6 +29,8 @@ export interface CredentialProvider {
 export interface ResolvedCredentials {
   readonly modelApiKey?: string;
   readonly memoryApiKey?: string;
+  readonly browserApiKey?: string;
+  readonly codeInterpreterApiKey?: string;
   readonly mcpHeaders: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
 
@@ -94,15 +96,31 @@ function mcpProviderName(mcp: AdapterConfig['mcps'][number]): string | undefined
   return Object.keys(mcp.headers).length === 0 ? mcp.credentialProviderName : undefined;
 }
 
+function browserProviderName(config: AdapterConfig): string | undefined {
+  return config.browser?.authType === 'API_KEY' ? config.browser.credentialProviderName : undefined;
+}
+
+function codeInterpreterProviderName(config: AdapterConfig): string | undefined {
+  return config.codeInterpreter?.authType === 'API_KEY'
+    ? config.codeInterpreter.credentialProviderName
+    : undefined;
+}
+
 export interface DeploymentCredentialSelection {
   model: boolean;
   mcp: boolean;
+  /** False when Playground replaces the deployment browser resource. */
+  browser?: boolean;
+  /** False in Playground, whose dedicated interpreter plugin resolves its own key. */
+  codeInterpreter?: boolean;
 }
 
 const allDeploymentCredentials: DeploymentCredentialSelection = { model: true, mcp: true };
 
 export function needsDeploymentCredentials(config: AdapterConfig, selection = allDeploymentCredentials): boolean {
   return (selection.model && modelProviderName(config) !== undefined) || memoryProviderName(config) !== undefined ||
+    (selection.browser !== false && browserProviderName(config) !== undefined) ||
+    (selection.codeInterpreter !== false && codeInterpreterProviderName(config) !== undefined) ||
     (selection.mcp && config.mcps.some(mcp => mcpProviderName(mcp) !== undefined));
 }
 
@@ -145,6 +163,18 @@ export async function resolveCredentials(
     memoryApiKey = await resolveApiKey(memoryProvider);
   }
 
+  let browserApiKey: string | undefined;
+  const browserProvider = selection.browser === false ? undefined : browserProviderName(config);
+  if (browserProvider !== undefined) browserApiKey = await resolveApiKey(browserProvider);
+
+  let codeInterpreterApiKey: string | undefined;
+  const codeInterpreterProvider = selection.codeInterpreter === false
+    ? undefined
+    : codeInterpreterProviderName(config);
+  if (codeInterpreterProvider !== undefined) {
+    codeInterpreterApiKey = await resolveApiKey(codeInterpreterProvider);
+  }
+
   const mcpHeaders: Record<string, Readonly<Record<string, string>>> = {};
   for (const mcp of selection.mcp ? config.mcps : []) {
     const headers = { ...mcp.headers };
@@ -158,6 +188,8 @@ export async function resolveCredentials(
   return {
     ...(modelApiKey === undefined ? {} : { modelApiKey }),
     ...(memoryApiKey === undefined ? {} : { memoryApiKey }),
+    ...(browserApiKey === undefined ? {} : { browserApiKey }),
+    ...(codeInterpreterApiKey === undefined ? {} : { codeInterpreterApiKey }),
     mcpHeaders,
   };
 }

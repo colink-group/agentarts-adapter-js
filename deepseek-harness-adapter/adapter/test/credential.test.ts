@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { loadAdapterConfig } from '../src/config.js';
 import {
+  needsDeploymentCredentials,
   resolveCredentials,
   resolveRegion,
   SdkCredentialProvider,
@@ -75,6 +76,67 @@ describe('resolveCredentials', () => {
     const credentials = await resolveCredentials(config, provider, 'request-wat', new AbortController().signal);
     expect(credentials.memoryApiKey).toBe('key-for-memory-provider');
     expect(provider.calls).toEqual(['memory-provider']);
+  });
+
+  it('resolves browser and code interpreter API keys through their credential providers', async () => {
+    const config = configWith({
+      model_config: { name: 'm', api_key: 'inline' },
+      browser_config: {
+        name: 'browser', endpoint: 'https://browser.example', auth_type: 'API_KEY',
+        credential_provider_name: 'browser-provider',
+      },
+      code_interpreter_config: {
+        name: 'ci', endpoint: 'https://ci.example', auth_type: 'API_KEY',
+        credential_provider_name: 'ci-provider',
+      },
+    });
+    const provider = new FakeProvider();
+    const credentials = await resolveCredentials(config, provider, 'request-wat', new AbortController().signal);
+    expect(credentials.browserApiKey).toBe('key-for-browser-provider');
+    expect(credentials.codeInterpreterApiKey).toBe('key-for-ci-provider');
+    expect(provider.calls).toEqual(['browser-provider', 'ci-provider']);
+  });
+
+  it('skips replaced browser and Playground interpreter providers when deselected', async () => {
+    const config = configWith({
+      model_config: { name: 'm', api_key: 'inline' },
+      browser_config: {
+        name: 'browser', endpoint: 'https://browser.example', auth_type: 'API_KEY',
+        credential_provider_name: 'browser-provider',
+      },
+      code_interpreter_config: {
+        name: 'ci', endpoint: 'https://ci.example', auth_type: 'API_KEY',
+        credential_provider_name: 'ci-provider',
+      },
+    });
+    const selection = { model: false, mcp: false, browser: false, codeInterpreter: false };
+    expect(needsDeploymentCredentials(config, selection)).toBe(false);
+    const provider = new FakeProvider();
+    const credentials = await resolveCredentials(
+      config, provider, 'request-wat', new AbortController().signal, selection,
+    );
+    expect(credentials.browserApiKey).toBeUndefined();
+    expect(credentials.codeInterpreterApiKey).toBeUndefined();
+    expect(provider.calls).toEqual([]);
+  });
+
+  it('does not resolve credentials for IAM tools', async () => {
+    const config = configWith({
+      model_config: { name: 'm', api_key: 'inline' },
+      browser_config: {
+        name: 'browser', endpoint: 'https://browser.example', auth_type: 'IAM',
+        credential_provider_name: 'ignored-browser-provider',
+      },
+      code_interpreter_config: {
+        name: 'ci', endpoint: 'https://ci.example', auth_type: 'IAM',
+        credential_provider_name: 'ignored-ci-provider',
+      },
+    });
+    const provider = new FakeProvider();
+    const credentials = await resolveCredentials(config, provider, 'request-wat', new AbortController().signal);
+    expect(credentials.browserApiKey).toBeUndefined();
+    expect(credentials.codeInterpreterApiKey).toBeUndefined();
+    expect(provider.calls).toEqual([]);
   });
 
   it('resolves no provider call when every credential is inline', async () => {

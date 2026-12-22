@@ -4,7 +4,7 @@
 
 ## 当前里程碑
 
-常驻的 `dsh acp` 子进程挂载 AgentArts 记忆、OBS 技能、工具白名单、浏览器沙箱与可观测插件（APM/AOM）。Adapter 将 `agent_metadata` 转成 ACP 配置。
+常驻的 `dsh acp` 子进程挂载 AgentArts 记忆、OBS 技能、工具白名单、浏览器沙箱、代码解释器与可观测插件（APM/AOM）。Adapter 将 `agent_metadata` 转成 ACP 配置。
 
 ## 代码落点
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | `shared/src/env.ts` | main 的 ACP env 常量 + dev 的 `ADAPTER_ENV`/`MODEL_ENV` 等常量（已合并） |
 | `adapter/src/config.ts` | `agent_metadata` 解析与校验、`buildChildEnv`（memory/skills/凭证/MCP headers）、诊断脱敏 |
-| `adapter/src/credential.ts` | `resolveCredentials`：经 identity 服务换模型/记忆/MCP 的 key |
+| `adapter/src/credential.ts` | `resolveCredentials`：经 identity 服务换模型/记忆/MCP/浏览器/代码解释器的 key |
 | `adapter/src/acp-config.ts` | **翻译层**：`agent_metadata` → `DSH_ACP_CHILD_ENV` + `DSH_ACP_MODEL` + `DSH_SYSTEM_PROMPT` + `AGENTRUN_ACP_MCP_SERVERS` |
 | `adapter/src/patch.ts` + `profile/` | `materializeProfile`：生成 `DSH_HOME/profiles/acp/`（bundles + vendor 依赖落地，指纹未变跳过安装） |
 | `adapter/src/ops.ts` | 解析 DSH dump，核对实际加载的插件和配置 |
@@ -21,6 +21,7 @@
 | `plugins/dsh-agentarts-memory` | 记忆插件（tool 模式模型主动 search；save 存短期记忆，平台自动提取长期记忆） |
 | `plugins/dsh-agentarts-skill` | OBS 技能插件（下载到 `<AGENTRUN_DIR>/skills`） |
 | `plugins/dsh-agentarts-browser` | 浏览器沙箱插件（`agentarts_browser` 驱动云端 Chromium、`agentarts_browser_admin` 管理资源/profile；未配置资源名时不注册工具） |
+| `plugins/dsh-agentarts-code-interpreter` | 代码解释器插件（真实 SDK 代码执行、命令、依赖与文件操作；按 DSH 会话复用，Playground 使用独立专用实现） |
 | `plugins/agentarts-instrumentation-dsh` | 可观测插件（vendor 自上游 release `agentarts-instrumentation-dsh`）：APM/AOM 同名 otel 环境变量经白名单注入 DSH 子进程 |
 
 ## 数据流

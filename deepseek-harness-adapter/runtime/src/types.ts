@@ -196,6 +196,8 @@ export interface TurnOptions {
     interactivePermissions?: boolean
     turnControl?: boolean
     skills?: readonly string[]
+    /** Fully resolved memory actor for this turn; bound to the DSH session by turn-control. */
+    memoryActorId?: string
     requestId?: string
     /** Apply the transport's workspace rules to requested and persisted directories. */
     resolveCwd?: (cwd: string) => Promise<string>

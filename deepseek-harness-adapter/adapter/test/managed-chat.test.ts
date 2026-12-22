@@ -51,13 +51,13 @@ afterEach(async () => {
     }
 })
 
-async function request(route: string, { body, session = 'chat-test', headers = {}, signal = AbortSignal.timeout(8000) }:
-    { body?: object; session?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) {
+async function request(route: string, { body, session = 'chat-test', userId, headers = {}, signal = AbortSignal.timeout(8000) }:
+    { body?: object; session?: string; userId?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) {
     base ??= listen()
     return fetch(`${await base}/${route}`, {
         method: body ? 'POST' : 'GET',
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-hw-agentarts-session-id': session,
-            ...headers },
+            ...(userId ? { 'x-hw-agentgateway-user-id': userId } : {}), ...headers },
         body: body && JSON.stringify(body),
         signal,
     })
@@ -150,6 +150,22 @@ it('streams bounded text and usage and retains failure details in session histor
     expect(await frames(await request('history?page_idx=1', { session: 'other-chat' }))).toEqual([
         expect.objectContaining({ data: expect.objectContaining({ status: 'done' }) }),
     ])
+})
+
+it('forwards the gateway user id without changing Managed Chat history ownership', async () => {
+    const turn = mockTurn()
+    turn.finish('shared chat history')
+    await frames(await request('completions', { body: { query: 'remember this' }, userId: 'user-a' }))
+    expect(turn.run).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-a', authMode: 'bearer_token' }),
+        expect.any(AbortSignal),
+        expect.any(Function),
+    )
+
+    const ownHistory = await frames(await request('history?page_idx=1', { userId: 'user-a' }))
+    expect(ownHistory.some(frame => frame.data.message?.content === 'shared chat history')).toBe(true)
+    const otherHistory = await frames(await request('history?page_idx=1', { userId: 'user-b' }))
+    expect(otherHistory.some(frame => frame.data.message?.content === 'shared chat history')).toBe(true)
 })
 
 it('streams the committed long answer when the DSH preview differs, and records the same successful history', async () => {

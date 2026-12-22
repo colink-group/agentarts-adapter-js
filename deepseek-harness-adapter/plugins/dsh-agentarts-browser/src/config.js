@@ -15,6 +15,8 @@
  * @module dsh-agentarts-browser/config
  */
 
+import { extractMounts } from '@agentarts/harness-dsh-shared/tool-storage';
+
 /** Default AgentArts browser session timeout in seconds (the service default). */
 export const DEFAULT_SESSION_TIMEOUT = 900;
 
@@ -192,6 +194,9 @@ export function parseVerifySsl(value) {
  *   apiKey: string | null,
  *   verifySsl: boolean | string,
  *   browserName: string | null,
+ *   browserId: string | null,
+ *   storageConfig: Record<string, any> | null,
+ *   mounts: Array<{ source: string, mount_path: string, read_only: boolean | null }>,
  *   sessionName: string | null,
  *   sessionTimeout: number,
  *   viewport: Record<string, any> | null,
@@ -257,6 +262,21 @@ export function resolveSettings(config = {}, env = process.env) {
     viewport = null;
   }
 
+  const storageRaw = env.DSH_AGENTARTS_BROWSER_STORAGE_CONFIG ?? source.storageConfig;
+  let storageConfig = null;
+  if (storageRaw !== undefined && storageRaw !== null && storageRaw !== '') {
+    try {
+      const parsed = typeof storageRaw === 'string' ? JSON.parse(storageRaw) : storageRaw;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('expected an object');
+      }
+      // Keep the map opaque, including {} and extension keys unknown to this plugin.
+      storageConfig = parsed;
+    } catch {
+      warnings.push('storageConfig must be a JSON object; ignoring the invalid value');
+    }
+  }
+
   return {
     enabled,
     region:
@@ -286,6 +306,9 @@ export function resolveSettings(config = {}, env = process.env) {
     verifySsl: parseVerifySsl(env.DSH_AGENTARTS_BROWSER_VERIFY_SSL ?? source.verifySsl),
     browserName:
       firstEnv(env, ['DSH_AGENTARTS_BROWSER_NAME']) || text(source.browserName) || null,
+    browserId: firstEnv(env, ['DSH_AGENTARTS_BROWSER_ID']) || text(source.browserId) || null,
+    storageConfig,
+    mounts: extractMounts(storageConfig),
     sessionName:
       firstEnv(env, ['DSH_AGENTARTS_BROWSER_SESSION_NAME']) || text(source.sessionName) || null,
     sessionTimeout: parseInteger(

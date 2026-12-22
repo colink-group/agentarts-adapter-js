@@ -1075,6 +1075,8 @@ test('sdk loader: sdkModule injection wins and is validated', async () => {
 test('settings: the environment wins over the row, values are normalized', () => {
   const env = {
     DSH_AGENTARTS_BROWSER_NAME: 'env-browser',
+    DSH_AGENTARTS_BROWSER_ID: 'browser-001',
+    DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: '{"obs_bucket":[],"future_key":{"keep":true}}',
     DSH_AGENTARTS_BROWSER_AUTH_TYPE: 'IAM',
     DSH_AGENTARTS_BROWSER_SESSION_TIMEOUT: '120',
     DSH_AGENTARTS_BROWSER_ALLOWED_DOMAINS: 'example.com, *.example.org',
@@ -1086,6 +1088,8 @@ test('settings: the environment wins over the row, values are normalized', () =>
   };
   const settings = resolveSettings({ browserName: 'config-browser' }, env);
   assert.equal(settings.browserName, 'env-browser');
+  assert.equal(settings.browserId, 'browser-001');
+  assert.deepEqual(settings.storageConfig, { obs_bucket: [], future_key: { keep: true } });
   assert.equal(settings.authType, 'IAM');
   assert.equal(settings.region, 'cn-southwest-2');
   assert.equal(settings.sessionTimeout, 120);
@@ -1109,6 +1113,22 @@ test('settings: the environment wins over the row, values are normalized', () =>
   assert.deepEqual(parseList(' a , b ,, a '), ['a', 'b']);
   assert.equal(parseVerifySsl('/etc/ca.pem'), '/etc/ca.pem');
   assert.equal(parseVerifySsl(undefined), true);
+});
+
+test('settings: model descriptions expose only safe mount fields', () => {
+  const storageConfig = {
+    obs_bucket: [{ bucket_name: 'private-bucket', mount_path: '/mnt/obs', read_only: true }],
+    extension: { api_key: 'do-not-expose' },
+  };
+  const settings = resolveSettings({ browserName: 'web-test', apiKey: 'k' }, {
+    DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: JSON.stringify(storageConfig),
+  });
+  assert.deepEqual(settings.storageConfig, storageConfig, 'raw map remains available internally');
+  assert.deepEqual(settings.mounts, [{ source: 'obs_bucket', mount_path: '/mnt/obs', read_only: true }]);
+  const tool = buildBrowserTool({ manager: {}, settings, ctx: createFakeContext() });
+  assert.match(tool.description, /\/mnt\/obs/);
+  assert.match(tool.description, /read_only":true/);
+  assert.doesNotMatch(tool.description, /do-not-expose|private-bucket|extension/);
 });
 
 test('settings: enabled auto follows the configured resource', () => {

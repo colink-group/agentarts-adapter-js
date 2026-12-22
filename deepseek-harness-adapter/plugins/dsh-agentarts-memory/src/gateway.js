@@ -28,7 +28,21 @@
  * @module dsh-agentarts-memory/gateway
  */
 
-import { cloudSessionId } from './config.js'
+import { createHash } from 'node:crypto'
+import { cloudSessionId, CLOUD_SESSION_ID_MAX_LENGTH } from './config.js'
+
+/**
+ * Add a request-scoped actor namespace on top of the plugin's cloud Session
+ * namespace. Writes without an override keep the standard prefixed id.
+ *
+ * @param {string} spaceId - memory space id
+ * @param {string} sessionId - plugin-namespaced cloud session id
+ * @param {string} actorId - request-scoped actor id
+ * @returns {string} stable 64-character cloud session id
+ */
+export function actorSessionId(spaceId, sessionId, actorId) {
+  return createHash('sha256').update(JSON.stringify([spaceId, sessionId, actorId])).digest('hex')
+}
 
 /** Failure of one gateway call. `code` is stable and safe to branch on. */
 export class GatewayError extends Error {
@@ -279,7 +293,7 @@ export class MemoryGateway {
    * Semantic search over the space.
    *
    * @param {string} query - natural language query
-   * @param {{topK?: number, minScore?: number, strategyType?: string, signal?: AbortSignal, timeoutMs?: number}} [options]
+   * @param {{topK?: number, minScore?: number, strategyType?: string, actorId?: string, signal?: AbortSignal, timeoutMs?: number}} [options]
    * @returns {Promise<MemoryHit[]>}
    */
   async search(query, options = {}) {
@@ -288,7 +302,7 @@ export class MemoryGateway {
       topK: options.topK ?? this.#config.recall.topK,
       minScore: options.minScore ?? this.#config.recall.minScore,
       strategyType: options.strategyType,
-      actorId: this.#config.actorId,
+      actorId: options.actorId ?? this.#config.actorId,
       assistantId: this.#config.assistantId,
       rerank: this.#config.rerank,
     })
@@ -317,17 +331,14 @@ export class MemoryGateway {
   /**
    * Push conversation messages so the platform extracts long-term memories.
    *
-   * The cloud Session id is **not** the DSH session id: it is the DSH session
-   * id under this plugin's own namespace (`<sessionIdPrefix><dsh session id>`).
-   * The runtime session store (`dsh-agentarts-session-persistence`) writes its
-   * Sessions under the bare DSH session id, and both encodings cannot share one
-   * message stream: the runtime rows carry `skip_extract` and a `meta.harness`
-   * marker, the rows written here carry `is_force_extract` and none. A shared
-   * Session would mix them and break the runtime's `seq` bookkeeping.
+   * The cloud Session id starts with this plugin's namespace
+   * (`<sessionIdPrefix><dsh session id>`), keeping it separate from the runtime
+   * session store. A request-scoped actor adds a stable hash namespace on top,
+   * so reused local ids can never append another actor's messages after a conflict.
    *
    * @param {string} sessionId - DSH session id; the cloud id is derived from it
    * @param {Array<{role: string, content: string}>} messages - plain text turns
-   * @param {{idempotencyKey?: string}} [options] - per-batch key; defaults to the cloud session id
+   * @param {{idempotencyKey?: string, actorId?: string}} [options] - per-batch key and session actor
    * @returns {Promise<number>} number of messages accepted
    */
   async pushMessages(sessionId, messages, options = {}) {
@@ -335,20 +346,34 @@ export class MemoryGateway {
     if (dshId === '') throw new GatewayError('http', 'session id must not be empty')
     if (!Array.isArray(messages) || messages.length === 0) return 0
 
-    const id = cloudSessionId(this.#config.sessionIdPrefix, dshId)
     const space = this.#spacePath()
+    const baseId = `${this.#config.sessionIdPrefix}${dshId}`
+    const actorId = options.actorId ?? this.#config.actorId
+    let cloudId
+    if (options.actorId === undefined && baseId.length <= CLOUD_SESSION_ID_MAX_LENGTH) {
+      // Preserve the main branch's readable IDs whenever they fit. This path
+      // also keeps the existing character validation for the complete id.
+      cloudId = cloudSessionId(this.#config.sessionIdPrefix, dshId)
+    } else {
+      // Validate the operator-controlled prefix, then hash the unbounded local
+      // id. The final 64-char id is valid regardless of the DSH id's length.
+      cloudSessionId(this.#config.sessionIdPrefix, '')
+      cloudId = actorSessionId(String(this.#config.spaceId ?? '').trim(), baseId, actorId)
+    }
 
-    await this.#ensureSession(space, id)
+    await this.#ensureSession(space, cloudId, actorId)
 
-    const batch = await this.request('POST', `${space}/sessions/${encodeURIComponent(id)}/messages`, {
+    const batch = await this.request('POST', `${space}/sessions/${encodeURIComponent(cloudId)}/messages`, {
       body: {
         // `parts`, not `content`: the SDK's TextMessage.toDict shape.
         messages: messages.map((message) => ({
           role: message.role === 'assistant' ? 'assistant' : 'user',
           parts: [{ type: 'text', text: message.content }],
+          ...(actorId === '' ? {} : { actor_id: actorId }),
+          ...(this.#config.assistantId === '' ? {} : { assistant_id: this.#config.assistantId }),
         })),
         is_force_extract: true,
-        idempotency_key: options.idempotencyKey ?? id,
+        idempotency_key: options.idempotencyKey ?? cloudId,
       },
       label: 'memory message push',
     })
@@ -368,12 +393,13 @@ export class MemoryGateway {
    *
    * @param {string} space - the space path prefix
    * @param {string} id - cloud Session id
+   * @param {string} [actorId] - actor override for a request-scoped Session
    * @returns {Promise<unknown>} the cloud Session payload
    */
-  async #ensureSession(space, id) {
+  async #ensureSession(space, id, actorId = this.#config.actorId) {
     /** @type {Record<string, unknown>} */
     const body = { id, meta: { [MEMORY_SESSION_META]: { codec: MEMORY_CODEC } } }
-    if (this.#config.actorId !== '') body.actor_id = this.#config.actorId
+    if (actorId !== '') body.actor_id = actorId
     if (this.#config.assistantId !== '') body.assistant_id = this.#config.assistantId
 
     try {

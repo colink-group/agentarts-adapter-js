@@ -750,7 +750,12 @@ export function buildBrowserTool(options) {
       + 'conversation, so cookies and tabs persist until action=stop or about 15 idle minutes. '
       + 'Coordinates are CSS pixels with (0, 0) at the top-left of the current viewport; call '
       + 'action=page or action=screenshot before clicking to see what is on screen. '
-      + 'Screenshots return the image itself when the model accepts images.',
+      + 'Screenshots return the image itself when the model accepts images. '
+      + 'For file upload, download, reading or writing, use the exact sandbox path supplied by '
+      + 'the user; if no path was supplied, ask the user instead of guessing.'
+      + (Array.isArray(settings.mounts) && settings.mounts.length > 0
+        ? ` Local mount paths (only model-safe fields): ${JSON.stringify(settings.mounts)}.`
+        : ''),
     parameters: {
       type: 'object',
       additionalProperties: false,

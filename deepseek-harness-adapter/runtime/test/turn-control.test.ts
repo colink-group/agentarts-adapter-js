@@ -22,20 +22,24 @@ function startPlugin() {
     const client = new TurnControlClient(directory, directory)
     for (const [key, value] of Object.entries(client.env)) vi.stubEnv(key, value)
     const hooks = new Map<string, Hook[]>()
+    const liveSessions = new Map<string, any>()
+    let memoryActor: { forSession(session: any): string | null | undefined }
     const emit = (name: string, ...args: unknown[]) => hooks.get(name)?.map(hook => hook(...args))
     const flush = vi.fn(async () => {})
     const get = vi.fn(async (name: string) => name === 'available' ? { invocation: { userInvocable: true } } : undefined)
     apply({
-        sessions: { flush },
+        sessions: { flush, get: (id: string) => liveSessions.get(id) },
         skills: { get },
         logger: { warn: vi.fn() },
+        provide(name: string, service: any) { if (name === 'agentartsMemoryActor') memoryActor = service },
         on(name: string, hook: Hook) { hooks.set(name, [...hooks.get(name) ?? [], hook]) },
     })
     dispose = () => { emit('dispose') }
-    function createAgent(id: string) {
-        const session = { id, header: { cwd: directory }, append: vi.fn((type: string, data: unknown) => {
+    function createAgent(id: string, header: Record<string, unknown> = {}) {
+        const session = { id, header: { cwd: directory, ...header }, append: vi.fn((type: string, data: unknown) => {
             emit('session/event', session, { type, data })
         }) }
+        liveSessions.set(id, session)
         const agent = { session, status: 'idle' }
         emit('agent/created', { agent })
         return {
@@ -46,7 +50,7 @@ function startPlugin() {
             },
         }
     }
-    return { client, createAgent, emit, flush, get }
+    return { client, createAgent, emit, flush, get, actorFor: (session: any) => memoryActor.forSession(session) }
 }
 
 async function waitForPauseRequest(client: TurnControlClient, run: string) {
@@ -191,4 +195,33 @@ it('projects a DSH plan confirmation and routes only its own answer back to DSH'
         { id: 'native-plan-id', selected: ['Keep planning'], custom: 'Add a dry run' },
     ] })
     expect(await client.request('answer', 'session', 'live', undefined, answer)).toMatchObject({ ok: false })
+})
+
+it('binds memory actors per Session, retains them after release, and inherits them in subagents', async () => {
+    const { client, createAgent, actorFor } = startPlugin()
+    const first = createAgent('session-a')
+    const second = createAgent('session-b')
+    const child = createAgent('child-a', { parentSession: 'session-a', origin: 'subagent' })
+    const orphan = createAgent('orphan', { parentSession: 'missing', origin: 'subagent' })
+    const malformed = createAgent('malformed', { origin: 'subagent' })
+    await Promise.all([
+        client.request('prepare', 'session-a', 'run-a', undefined, { memoryActorId: 'user-a' }),
+        client.request('prepare', 'session-b', 'run-b', undefined, { memoryActorId: 'user-b' }),
+    ])
+    expect(actorFor(first.agent.session)).toBe('user-a')
+    expect(actorFor(second.agent.session)).toBe('user-b')
+    expect(actorFor(child.agent.session)).toBe('user-a')
+    expect(actorFor(orphan.agent.session)).toBeNull()
+    expect(actorFor(malformed.agent.session)).toBeNull()
+    expect(actorFor(undefined)).toBeUndefined()
+
+    await client.request('release', 'session-b', 'run-b')
+    expect(actorFor(first.agent.session)).toBe('user-a')
+    expect(actorFor(second.agent.session)).toBe('user-b')
+    await client.request('release', 'session-a', 'run-a')
+    expect(actorFor(child.agent.session)).toBe('user-a')
+
+    expect(await client.request('prepare', 'session-a', 'anonymous')).toEqual({ ok: true })
+    expect(actorFor(first.agent.session)).toBeUndefined()
+    expect(actorFor(child.agent.session)).toBeUndefined()
 })

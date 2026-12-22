@@ -109,7 +109,14 @@ lines.on('line', (line) => {
                 patch: rows.map(file => readFileSync(file, 'utf8')).join('\n'),
                 allowedTools: process.env.AGENTARTS_PLAYGROUND_ALLOWED_TOOLS,
                 browser: process.env.DSH_AGENTARTS_BROWSER_NAME,
+                browserId: process.env.DSH_AGENTARTS_BROWSER_ID,
+                browserStorage: process.env.DSH_AGENTARTS_BROWSER_STORAGE_CONFIG,
+                browserApiKey: process.env.DSH_AGENTARTS_BROWSER_API_KEY,
+                browserSdkApiKey: process.env.HUAWEICLOUD_SDK_BROWSER_API_KEY,
+                codeInterpreterApiKey: process.env.DSH_AGENTARTS_CODE_INTERPRETER_API_KEY,
+                codeInterpreterSdkApiKey: process.env.HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY,
                 interpreter: process.env.AGENTARTS_PLAYGROUND_INTERPRETER !== undefined,
+                generalInterpreterEnabled: process.env.DSH_AGENTARTS_CODE_INTERPRETER_ENABLED,
                 mcp: (message.params.mcpServers ?? []).map(({ name, url, headers }) =>
                     ({ name, url, authenticated: headers?.some(header => header.name === 'Authorization') ?? false })),
             }))

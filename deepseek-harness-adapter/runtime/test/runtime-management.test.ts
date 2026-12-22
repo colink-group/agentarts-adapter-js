@@ -103,6 +103,36 @@ describe('ACP runtime management actions', () => {
         }
     })
 
+    it('passes the memory actor through prepare and fails closed when its binding is unavailable', async () => {
+        const runtime = new AcpRuntime(config(), true)
+        const control = vi.spyOn(TurnControlClient.prototype, 'request').mockResolvedValue({ ok: true })
+        try {
+            const turn = await runtime.runTurn({ sessionId: 'actor', prompt: 'hi' }, undefined,
+                { turnControl: true, memoryActorId: 'user-a' })
+            await turn.result
+            expect(control).toHaveBeenCalledWith('prepare', expect.any(String), expect.any(String),
+                expect.any(AbortSignal), { skills: [], memoryActorId: 'user-a' })
+        } finally {
+            control.mockRestore()
+            await runtime.dispose()
+        }
+
+        const isolated = new AcpRuntime(config(), true)
+        const unavailable = vi.spyOn(TurnControlClient.prototype, 'request').mockResolvedValue(undefined)
+        const prompt = vi.spyOn(AcpClient.prototype, 'prompt')
+        try {
+            await expect(isolated.runTurn({ sessionId: 'actor-unavailable', prompt: 'must not run' }, undefined,
+                { turnControl: true, memoryActorId: 'user-a' })).rejects.toMatchObject({ code: 'memory_actor_unavailable' })
+            expect(prompt).not.toHaveBeenCalled()
+            const legacy = await isolated.runTurn({ sessionId: 'legacy', prompt: 'hi' }, undefined, { turnControl: true })
+            expect(await legacy.result).toMatchObject({ ok: true })
+        } finally {
+            unavailable.mockRestore()
+            prompt.mockRestore()
+            await isolated.dispose()
+        }
+    })
+
     it('applies model, reasoning and arbitrary config options', async () => {
         const runtime = new AcpRuntime(config())
         try {

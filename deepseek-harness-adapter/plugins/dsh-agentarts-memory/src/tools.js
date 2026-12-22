@@ -62,8 +62,9 @@ export function toolFailure(error) {
  * @param {object} ctx - Cordis plugin context
  * @param {import('./gateway.js').MemoryGateway} gateway - cloud gateway
  * @param {object} config - resolved configuration
+ * @param {(session: object|undefined) => string|null|undefined} actorFor - exact-session actor resolver
  */
-export function applyTools(ctx, gateway, config) {
+export function applyTools(ctx, gateway, config, actorFor = () => config.actorId) {
   own(ctx, () => ctx.tools.register({
     name: 'huawei_memory_search',
     description:
@@ -120,7 +121,7 @@ export function applyTools(ctx, gateway, config) {
         return [{ type: 'text', text: lines.join('\n') }]
       },
     },
-    async execute(args) {
+    async execute(args, exec) {
       const raw = args !== null && typeof args === 'object' ? args : {}
       const query = String(raw.query ?? '').trim()
       if (query === '') throw new Error('query must not be empty')
@@ -128,10 +129,17 @@ export function applyTools(ctx, gateway, config) {
       const strategyType = typeof raw.strategy_type === 'string' ? raw.strategy_type : undefined
 
       try {
+        const actorId = actorFor(exec?.agent?.session)
+        if (actorId === null) throw new Error('Memory actor is unavailable for this subagent session')
         // Explicit searches are allowed the operator timeout: the short recall
         // deadline exists to protect an automatic step, not a call the model
         // (or the operator) decided to make.
-        const hits = await gateway.search(query, { topK, strategyType, timeoutMs: config.timeoutMs })
+        const hits = await gateway.search(query, {
+          topK,
+          strategyType,
+          timeoutMs: config.timeoutMs,
+          actorId,
+        })
         return {
           total: hits.length,
           results: hits.map((hit) => ({
@@ -193,11 +201,14 @@ export function applyTools(ctx, gateway, config) {
       }
 
       try {
+        const actorId = actorFor(exec?.agent?.session)
+        if (actorId === null) throw new Error('Memory actor is unavailable for this subagent session')
         // Short-term memory is the session message stream; the platform turns it
         // into long-term records. The idempotency key is per call so repeated
         // saves in one session are all accepted.
         const pushed = await gateway.pushMessages(String(sessionId), [{ role: 'user', content }], {
           idempotencyKey: `save-${randomUUID()}`,
+          actorId,
         })
         return { session_id: String(sessionId), messages: pushed, content }
       } catch (error) {

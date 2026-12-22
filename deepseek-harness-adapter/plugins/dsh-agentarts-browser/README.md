@@ -45,18 +45,26 @@
 | `true` | 即使没有资源名也注册工具，便于先 `agentarts_browser_admin action=list` 找资源 |
 | `false` | 永不激活 |
 
-配置来源：**环境变量优先，`cordis.patch.yml` 行内 `config` 作为本地兜底**（与 `dsh-agentarts-memory` 一致）。Adapter 把 `DSH_AGENTARTS_BROWSER_*`、`HUAWEICLOUD_SDK_BROWSER_API_KEY`、`AGENTARTS_SDK_PATH` 透传给 DSH 子进程，因此部署侧只需设置环境变量：
+配置来源：**插件环境变量优先，`cordis.patch.yml` 行内 `config` 作为本地兜底**（与 `dsh-agentarts-memory` 一致）。正式部署由 Adapter 从 `agent_metadata.browser_config` 提取已经装配的字段并映射为插件环境；`API_KEY` 通过 `credential_provider_name` 和请求 WAT 向 Agent Identity 换取，`IAM` 不获取 API Key。适配器不会再次查询浏览器详情。
 
-```bash
-HUAWEICLOUD_SDK_AK=...
-HUAWEICLOUD_SDK_SK=...
-HUAWEICLOUD_SDK_REGION=cn-southwest-2
-DSH_AGENTARTS_BROWSER_NAME=browser-wj-01
-# API_KEY 认证（资源 auth_type=API_KEY）：
-DSH_AGENTARTS_BROWSER_API_KEY=<该资源 api_key_name 对应的 key>
-# 或者用 AK/SK 直接给数据面签名：
-# DSH_AGENTARTS_BROWSER_AUTH_TYPE=IAM
+```json
+{
+  "agent_metadata": {
+    "browser_config": {
+      "id": "browser-001",
+      "name": "headless-browser",
+      "endpoint": "https://browser.example.com",
+      "auth_type": "API_KEY",
+      "credential_provider_name": "cred-provider-browser-001",
+      "storage_config": {}
+    }
+  }
+}
 ```
+
+`storage_config` 以不透明 Map 透传，空对象和未知扩展键均保留。原始扩展值仅保留在插件内部；模型工具说明只显示共享模块筛选出的挂载路径和只读属性，不显示其他扩展值。文件上传、下载、读取或写入需要用户明确提供路径，未提供时先询问。
+
+本地运行仍可直接设置 `DSH_AGENTARTS_BROWSER_NAME`、`DSH_AGENTARTS_BROWSER_DATA_ENDPOINT`、`DSH_AGENTARTS_BROWSER_AUTH_TYPE` 和 `DSH_AGENTARTS_BROWSER_API_KEY`；SDK 别名 `HUAWEICLOUD_SDK_BROWSER_API_KEY` 同样可用。
 
 ## 3. 认证与端点
 

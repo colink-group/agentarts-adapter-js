@@ -1,0 +1,42 @@
+{
+  "name": "@agentarts/dsh-agentarts-code-interpreter",
+  "version": "0.1.0",
+  "description": "Huawei Cloud AgentArts code interpreter for DeepSeek Harness: execute code and manage sandbox files in a managed session.",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node --check index.js",
+    "test": "node --test \"test/*.test.mjs\"",
+    "test:integration": "node test/real-integration.mjs",
+    "clean": "node ../../scripts/clean.mjs"
+  },
+  "dependencies": {
+    "@agentarts/harness-dsh-shared": "workspace:*",
+    "@huaweicloud/agentarts-sdk": "0.0.13"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

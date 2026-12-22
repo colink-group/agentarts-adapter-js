@@ -345,6 +345,7 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner): M
             return startTurnDeferred(body.query, ctx, onPrepared => runner.runManagedTurn({
                 principal: ctx.principal, sessionId: ctx.sessionId, requestId: ctx.requestId,
                 query: body.query, cwd: body.project_dir || undefined, skills: body.skills,
+                userId: ctx.userId, authMode: mode,
             }, ctx.signal, onPrepared))
         },
         startPlayground(body, ctx) {

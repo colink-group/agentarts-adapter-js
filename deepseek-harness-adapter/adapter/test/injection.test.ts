@@ -184,6 +184,87 @@ describe('child env injection', () => {
     expect(env['AGENTARTS_MEMORY_SESSION_ID_PREFIX']).toBeUndefined();
     expect(env['AGENTARTS_MEMORY_RERANK']).toBeUndefined();
   });
+  it('maps tool configs and resolved keys to plugin env without rewriting storage_config', () => {
+    const browserStorage = {
+      obs_bucket: [{ bucket_name: 'obs-1', bucket_path: 'input', mount_path: '/mnt/obs' }],
+      extension_key: { nested: true },
+    };
+    const config = loadAdapterConfig({
+      env: {},
+      argv: { metadata: JSON.stringify({ agent_metadata: {
+        browser_config: {
+          id: 'browser-1', name: 'browser', endpoint: 'https://browser.example', auth_type: 'API_KEY',
+          credential_provider_name: 'browser-provider', storage_config: browserStorage,
+        },
+        code_interpreter_config: {
+          id: 'ci-1', name: 'ci', endpoint: 'https://ci.example', auth_type: 'API_KEY',
+          credential_provider_name: 'ci-provider', storage_config: {},
+        },
+      } }) },
+    });
+    const env = buildChildEnv(config, {
+      DSH_AGENTARTS_BROWSER_API_KEY: 'stale-key',
+      HUAWEICLOUD_SDK_BROWSER_API_KEY: 'stale-alias',
+    }, { browserApiKey: 'resolved-browser', codeInterpreterApiKey: 'resolved-ci', mcpHeaders: {} });
+    expect(env).toMatchObject({
+      DSH_AGENTARTS_BROWSER_ENABLED: 'true',
+      DSH_AGENTARTS_BROWSER_ID: 'browser-1',
+      DSH_AGENTARTS_BROWSER_NAME: 'browser',
+      DSH_AGENTARTS_BROWSER_DATA_ENDPOINT: 'https://browser.example',
+      AGENTARTS_BROWSER_DATA_ENDPOINT: 'https://browser.example',
+      DSH_AGENTARTS_BROWSER_AUTH_TYPE: 'API_KEY',
+      DSH_AGENTARTS_BROWSER_API_KEY: 'resolved-browser',
+      HUAWEICLOUD_SDK_BROWSER_API_KEY: 'resolved-browser',
+      DSH_AGENTARTS_CODE_INTERPRETER_ENABLED: 'true',
+      DSH_AGENTARTS_CODE_INTERPRETER_ID: 'ci-1',
+      DSH_AGENTARTS_CODE_INTERPRETER_NAME: 'ci',
+      DSH_AGENTARTS_CODE_INTERPRETER_DATA_ENDPOINT: 'https://ci.example',
+      AGENTARTS_CODEINTERPRETER_DATA_ENDPOINT: 'https://ci.example',
+      DSH_AGENTARTS_CODE_INTERPRETER_AUTH_TYPE: 'API_KEY',
+      DSH_AGENTARTS_CODE_INTERPRETER_API_KEY: 'resolved-ci',
+      HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY: 'resolved-ci',
+      HUAWEICLOUD_SDK_REGION: 'cn-southwest-2',
+    });
+    expect(JSON.parse(env['DSH_AGENTARTS_BROWSER_STORAGE_CONFIG']!)).toEqual(browserStorage);
+    expect(env['DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG']).toBe('{}');
+    const redacted = redactEnv({
+      DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG: '{"extension":{"api_key":"secret"},"safe":true}',
+    });
+    expect(JSON.parse(redacted['DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG']!)).toEqual({
+      extension: { api_key: '<redacted>' }, safe: true,
+    });
+  });
+
+  it('withholds tool keys for IAM and emits no tool env when configs are absent', () => {
+    const iam = loadAdapterConfig({
+      env: {},
+      argv: { metadata: JSON.stringify({ agent_metadata: {
+        browser_config: {
+          name: 'browser', endpoint: 'https://browser.example', auth_type: 'IAM',
+          credential_provider_name: 'ignored',
+        },
+        code_interpreter_config: { name: 'ci', endpoint: 'https://ci.example', auth_type: 'IAM' },
+      } }) },
+    });
+    const env = buildChildEnv(iam, {
+      DSH_AGENTARTS_BROWSER_API_KEY: 'must-not-leak',
+      HUAWEICLOUD_SDK_BROWSER_API_KEY: 'must-not-leak',
+      DSH_AGENTARTS_BROWSER_STORAGE_CONFIG: '{"mustNotLeak":true}',
+    }, { mcpHeaders: {} });
+    expect(env['DSH_AGENTARTS_BROWSER_AUTH_TYPE']).toBe('IAM');
+    expect(env['DSH_AGENTARTS_CODE_INTERPRETER_AUTH_TYPE']).toBe('IAM');
+    expect(env['DSH_AGENTARTS_BROWSER_API_KEY']).toBeUndefined();
+    expect(env['HUAWEICLOUD_SDK_BROWSER_API_KEY']).toBeUndefined();
+    expect(env['HUAWEICLOUD_SDK_CODE_INTERPRETER_API_KEY']).toBeUndefined();
+    expect(env['DSH_AGENTARTS_BROWSER_STORAGE_CONFIG']).toBeUndefined();
+    expect(env['DSH_AGENTARTS_CODE_INTERPRETER_STORAGE_CONFIG']).toBeUndefined();
+
+    const unconfigured = loadAdapterConfig({ env: {}, argv: { metadata: '{"model_config":{"name":"m"}}' } });
+    const plain = buildChildEnv(unconfigured, {});
+    expect(Object.keys(plain).filter(key => key.includes('CODE_INTERPRETER'))).toEqual([]);
+    expect(plain['DSH_AGENTARTS_BROWSER_NAME']).toBeUndefined();
+  });
+
   it('passes the knowledge base variables to the child', () => {
     const { config } = fixture();
     const env = buildChildEnv(config, {
@@ -334,6 +415,7 @@ describe('profile rendering', () => {
       '@agentarts/dsh-agentarts-tool-policy',
       '@agentarts/dsh-project-assistant',
       '@agentarts/dsh-agentarts-browser',
+      '@agentarts/dsh-agentarts-code-interpreter',
       '@agentarts/dsh-agentarts-knowledge-base',
       'agentarts-instrumentation-dsh',
     ]);
@@ -350,6 +432,18 @@ describe('profile rendering', () => {
     expect(manifest.dependencies['@agentarts/dsh-agentarts-browser']).toBe(
       'file:./vendor/dsh-agentarts-browser',
     );
+    expect(manifest.dependencies['@agentarts/dsh-agentarts-code-interpreter']).toBe(
+      'file:./vendor/dsh-agentarts-code-interpreter',
+    );
+    for (const directory of ['dsh-agentarts-browser', 'dsh-agentarts-code-interpreter']) {
+      const vendoredPlugin = JSON.parse(readFileSync(
+        join(rendered.profileDir, 'vendor', directory, 'package.json'), 'utf8',
+      ));
+      expect(vendoredPlugin.dependencies['@agentarts/harness-dsh-shared']).toBe(
+        'file:../harness-dsh-shared',
+      );
+    }
+    expect(existsSync(join(rendered.profileDir, 'vendor', 'harness-dsh-shared', 'dist', 'index.js'))).toBe(true);
     expect(manifest.dependencies['@agentarts/dsh-agentarts-knowledge-base']).toBe(
       'file:./vendor/dsh-agentarts-knowledge-base',
     );
@@ -388,6 +482,18 @@ describe('profile rendering', () => {
           'node_modules',
           '@agentarts',
           'dsh-agentarts-browser',
+          'src',
+          'session-manager.js',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        join(
+          rendered.profileDir,
+          'node_modules',
+          '@agentarts',
+          'dsh-agentarts-code-interpreter',
           'src',
           'session-manager.js',
         ),

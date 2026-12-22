@@ -229,6 +229,7 @@ export class AcpRuntime {
                 interactivePermissions,
                 controls: options?.turnControl ? this.controls : undefined,
                 skills: options?.skills,
+                memoryActorId: options?.memoryActorId,
                 committedTextOnly: options?.committedTextOnly,
                 queue,
             })
@@ -585,6 +586,7 @@ interface PromptRunOptions {
     interactivePermissions?: InteractivePermissions
     controls?: TurnControlClient
     skills?: readonly string[]
+    memoryActorId?: string
     committedTextOnly?: boolean
     queue: AsyncQueue<RuntimeEvent>
 }
@@ -601,6 +603,7 @@ class PromptRun implements PromptRunHooks {
     private readonly interactivePermissions?: InteractivePermissions
     private readonly controls?: TurnControlClient
     private readonly skills: readonly string[]
+    private readonly memoryActorId?: string
     private readonly committedTextOnly: boolean
     private controlReady = false
     private readonly queue: AsyncQueue<RuntimeEvent>
@@ -630,6 +633,7 @@ class PromptRun implements PromptRunHooks {
         this.interactivePermissions = options.interactivePermissions
         this.controls = options.controls
         this.skills = options.skills ?? []
+        this.memoryActorId = options.memoryActorId
         this.committedTextOnly = options.committedTextOnly ?? false
         this.queue = options.queue
         this.timeRemaining = this.request.timeoutMs ?? this.runtime.config.promptTimeoutMs
@@ -639,13 +643,20 @@ class PromptRun implements PromptRunHooks {
         const cancellation = signal ? AbortSignal.any([signal, this.controller.signal]) : this.controller.signal
         try {
             const result = await this.controls?.request('prepare', this.entry.acpSessionId, this.runId, cancellation,
-                { skills: this.skills })
+                { skills: this.skills, memoryActorId: this.memoryActorId })
             if (result?.ok === false) {
                 throw new RuntimeError(result.message, { code: result.code ?? 'dsh_control_unavailable',
                     statusCode: result.code === 'invalid_skill' ? 400 : 503 })
             }
             this.controlReady = result?.ok === true
             if (cancellation.aborted) throw cancelledBeforeStart()
+            // Never run a user-scoped memory turn with the shared fallback actor
+            // merely because the Session binding channel is unavailable.
+            if (this.memoryActorId !== undefined && !this.controlReady) {
+                throw new RuntimeError('Memory user isolation requires the DSH Managed Chat plugin', {
+                    code: 'memory_actor_unavailable', statusCode: 503,
+                })
+            }
             if (this.skills.length && !this.controlReady) {
                 throw new RuntimeError('Skill selection requires the DSH Managed Chat plugin', { statusCode: 503 })
             }

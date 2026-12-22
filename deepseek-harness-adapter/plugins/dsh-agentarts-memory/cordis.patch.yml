@@ -6,6 +6,10 @@
 #   HUAWEICLOUD_SDK_REGION             (optional; HUAWEICLOUD_REGION / OS_REGION_NAME also read)
 #   AGENTARTS_MEMORY_DATA_ENDPOINT     (optional)
 #   AGENTARTS_MEMORY_USER_ID           (optional actor_id; must match the writer)
+# Hosted Managed Chat actor order: explicit env > trusted request user >
+# memory_config.memory_user_id > patch actorId > dsh-user. Bearer token mode
+# ignores request users. All recall/write paths and the recall cache use the
+# same Session-bound actor; user ids never change DSH conversation boundaries.
 #   AGENTARTS_MEMORY_RERANK            (optional; 1/true or 0/false)
 #
 # The corresponding keys below are fallbacks for local runs without env exports;

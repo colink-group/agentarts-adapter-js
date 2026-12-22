@@ -14,6 +14,7 @@ deepseek-harness-adapter/
 │   ├── dsh-agentarts-memory/           # AgentArts 记忆：召回、工具、自动采集
 │   ├── dsh-agentarts-skill/                  # OBS 技能：下载到 <AGENTRUN_DIR>/skills
 │   ├── dsh-agentarts-browser/          # AgentArts 浏览器沙箱：页面操作、截图、资源管理
+│   ├── dsh-agentarts-code-interpreter/ # AgentArts 代码解释器：代码执行、命令与文件操作
 │   ├── dsh-agentarts-knowledge-base/   # AgentArts 知识库检索：knowledge_query 工具
 │   └── agentarts-instrumentation-dsh/  # AgentArts 可观测（APM/AOM）：vendor 自上游 release，env 优先配置
 ├── helper/     # 12/30 工具沙箱 helper
