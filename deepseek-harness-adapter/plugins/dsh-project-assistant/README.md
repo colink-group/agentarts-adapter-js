@@ -13,15 +13,19 @@ runtime focused on three jobs:
    forward to the CCE HTTP bridge.
 
 It deliberately does **not** implement Inbox / Outbox / Timer, CoLink state,
-HTTP listeners, or a `webServer` dependency. Those remain outside AgentArts.
+or a `webServer` dependency. Those remain outside AgentArts. In v2 it does open
+a loopback-only direct-channel admission endpoint for the adapter; see
+“Direct channel delivery” below.
 In v2 the ticket ledger lives in the AA scope; CCE remains the source for
 Inbox/Outbox, drafts and memory.
 
 ## Multiple DSH sessions per runtime
 
 One AA runtime instance can serve many DSH sessions. In v2 the platform root
-session directly acts as the project Router; in v1 the external session is the
-entry point. The plugin owns internal sessions whose IDs are derived from
+session can act as the project Router, but a CCE batch whose target is
+`channel_router` is delivered straight to its internal channel Router without
+creating a platform-root project Router turn. In v1 the external session is
+the entry point. The plugin owns internal sessions whose IDs are derived from
 `installationId + role + sessionKey`, for example:
 
 ```
@@ -192,17 +196,36 @@ The v2 path registers:
   it for the final reply.
 
 The AA machine ingress writes `.aa-v2/current-batch.json` and per-event
-`.aa-v2/events/<sha256(sourceEventId)>.json` files before the turn starts. CCE
-includes its Streamable HTTP MCP server in the batch; the plugin uses that
-declaration for Worker sessions only. The platform root project Router and
-internal channel Routers deliberately receive no CoLink MCP tools. Those
-Worker tools keep the current batch's first `sourceEventId` for CCE's
-source-scoped tools.
+`.aa-v2/events/<sha256(sourceEventId)>.json` files before a project-Router turn
+starts; for a channel-targeted batch the plugin writes them itself immediately
+before starting the direct channel Router. CCE includes its Streamable HTTP MCP
+server in the batch; the plugin uses that declaration for Worker sessions only.
+The platform root project Router and internal channel Routers deliberately
+receive no CoLink MCP tools. Those Worker tools keep the current batch's first
+`sourceEventId` for CCE's source-scoped tools.
 
 DSH ACP's session-level `mcpServers` are mounted on the platform root Agent,
 which is the project Router, so they are not used for the Worker-only path.
 Internal Worker Agents are separate DSH Agents; the plugin mounts CCE's `/mcp`
 on them directly.
+
+## Direct channel delivery
+
+For a batch whose `target.role` is `channel_router`, the AA machine ingress does
+not call Managed Chat on the platform session. It starts DSH, reads the
+plugin's loopback discovery file
+`<DSH_AGENT_CWD>/.aa-v2/direct-channel.json`, and POSTs the batch to the
+plugin's `/dispatch-channel` endpoint with the random loopback token. The
+plugin checks that the target channel Router is idle, writes the batch/event
+context files, and starts the internal channel Router turn. The adapter's
+acknowledgement means the channel Router turn was admitted; the channel
+Router, Worker and reply continue in the background.
+
+The endpoint also serves `GET /status` so a project-targeted batch is refused
+while a direct channel batch owns the single `current-batch.json`. Concurrent
+channel batches are refused with a retryable busy response instead of
+overwriting the active batch context. The platform root project Router is not
+invoked for direct channel batches.
 
 Current limits: Worker MCP calls use the first source event of the current
 machine batch, and the plugin keeps using CCE's `/mcp` through its own small

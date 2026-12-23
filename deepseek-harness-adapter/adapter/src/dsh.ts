@@ -4,6 +4,12 @@ import type { ExecutionPrincipal } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { ManagedAgentPlaygroundRequest } from '@huaweicloud/agentarts-sdk/sdk/service'
 import { AcpRuntime, normalizePayload, project, RuntimeError, toRuntimeError } from '@agentarts/harness-dsh-runtime'
 import { requireDeploymentWorkloadAccessToken, type HostedDshConfig } from './acp-config.js'
+import {
+    directChannelBusy,
+    dispatchChannelBatch as sendChannelBatch,
+    type ChannelDispatchRequest,
+    type ChannelDispatchReceipt,
+} from './channel-dispatch.js'
 import { SdkCredentialProvider, waitForCredentialSetup, type CredentialProvider } from './credential.js'
 import { managedChatSessionKey } from './managed-chat-sessions.js'
 import { runPlaygroundTurn } from './playground.js'
@@ -208,6 +214,32 @@ export class DshRunner implements HarnessRunner {
                 committedTextOnly: true,
                 interactivePermissions: true, turnControl: true, skills: request.skills, memoryActorId })
             .catch(error => { throw toRuntimeError(error) })
+    }
+
+    /**
+     * CCE channel-targeted batches bypass the platform root project Router.
+     * Start DSH (so the project-assistant plugin can publish its loopback
+     * endpoint) and hand the batch straight to the internal channel Router.
+     */
+    async dispatchChannelBatch(
+        request: ChannelDispatchRequest,
+        signal?: AbortSignal,
+    ): Promise<ChannelDispatchReceipt> {
+        await this.ensureCredentials(signal)
+        await this.ensureScopeReady()
+        return sendChannelBatch({
+            baseDir: this.runtime.config.acpEnv.DSH_AGENT_CWD ?? this.runtime.config.workspaceCwd,
+            request,
+            signal,
+        })
+    }
+
+    /** Whether the plugin's direct channel Router turn still owns the batch context. */
+    async isDirectChannelBusy(signal?: AbortSignal): Promise<boolean> {
+        return directChannelBusy({
+            baseDir: this.runtime.config.acpEnv.DSH_AGENT_CWD ?? this.runtime.config.workspaceCwd,
+            signal,
+        })
     }
 
     async runPlayground(body: ManagedAgentPlaygroundRequest, requestId: string, signal: AbortSignal,

@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url'
 import { loadConfig, type RuntimeEvent, type TurnHandle, type TurnResult } from '@agentarts/harness-dsh-runtime'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AsyncQueue } from '../../runtime/src/async-queue.js'
+import {
+    ChannelDispatchBusyError,
+    ChannelDispatchUnavailableError,
+} from '../src/channel-dispatch.js'
 import { DshRunner } from '../src/dsh.js'
 import { prepareHostedHarness } from '../src/hosted.js'
 
@@ -54,7 +58,7 @@ function batch(overrides: Record<string, unknown> = {}) {
         installationId: 'installation-1',
         aaInstanceId: 'aa-instance-1',
         sessionId: 'machine-session-1',
-        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+        target: { role: 'project_router', key: {} },
         routerInstructions: [{ name: '只处理发布', instruction: '非发布事项一律忽略。' }],
         events: [{
             sourceEventId: 'source-event-1',
@@ -137,7 +141,7 @@ it('commits a batch into the Managed Chat conversation and records the server-si
         sourceEventId: 'source-event-1',
         installationId: 'installation-1',
         aaInstanceId: 'aa-instance-1',
-        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+        target: { role: 'project_router', key: {} },
     })
     const currentBatch = JSON.parse(await readFile(
         join(runner.runtime.config.workspaceCwd, '.aa-v2', 'current-batch.json'), 'utf8'))
@@ -227,4 +231,96 @@ it('rejects a batch whose session does not match the platform session header', a
     expect(response.status).toBe(400)
     await response.text()
     expect(turn.run).not.toHaveBeenCalled()
+})
+
+it('starts a channel batch directly in the channel Router without a root turn', async () => {
+    const turn = mockTurn()
+    const direct = vi.spyOn(runner, 'dispatchChannelBatch').mockResolvedValue({
+        started: true,
+        sessionId: 'project-assistant:router:installation-1:channel-router:channel-1',
+    })
+    const mcpServers = [{
+        name: 'colink',
+        type: 'http',
+        url: 'https://cce.example.test/mcp',
+        headers: [{ name: 'Authorization', value: 'Bearer test-aa-key' }],
+    }]
+    const response = await postBatch(batch({
+        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+        mcpServers,
+    }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+        status: 'committed', batchId: 'batch-1', events: 1,
+    })
+    await vi.waitFor(() => expect(direct).toHaveBeenCalledOnce())
+    expect(turn.run).not.toHaveBeenCalled()
+    const request = direct.mock.calls[0]?.[0]
+    expect(request).toMatchObject({
+        batchId: 'batch-1',
+        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+        events: [{ sourceEventId: 'source-event-1' }],
+    })
+    expect(request?.mcpServers).toEqual([{
+        name: 'colink',
+        type: 'http',
+        url: 'https://cce.example.test/mcp',
+    }])
+    expect(JSON.stringify(request)).not.toContain('Bearer test-aa-key')
+
+    const duplicate = await postBatch(batch({
+        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+    }))
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toMatchObject({ status: 'committed', duplicate: true })
+    expect(direct).toHaveBeenCalledOnce()
+})
+
+it('keeps a channel batch out of the root while the project Router turn is active', async () => {
+    const turn = mockTurn()
+    const direct = vi.spyOn(runner, 'dispatchChannelBatch').mockResolvedValue({ started: true })
+    const root = await postBatch(batch())
+    expect(root.status).toBe(200)
+    await vi.waitFor(() => expect(turn.run).toHaveBeenCalledOnce())
+
+    const channel = await postBatch(batch({
+        batchId: 'batch-2',
+        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+        events: [{ sourceEventId: 'source-event-2', installationId: 'installation-1', text: 'second' }],
+    }))
+    expect(channel.status).toBe(409)
+    await channel.text()
+    expect(direct).not.toHaveBeenCalled()
+    turn.finish('done')
+})
+
+it('holds a root batch while a direct channel Router owns the batch context', async () => {
+    const turn = mockTurn()
+    vi.spyOn(runner, 'isDirectChannelBusy').mockResolvedValue(true)
+    const response = await postBatch(batch())
+    expect(response.status).toBe(409)
+    await response.text()
+    expect(turn.run).not.toHaveBeenCalled()
+})
+
+it('maps a busy direct channel Router to a retryable 409', async () => {
+    vi.spyOn(runner, 'dispatchChannelBatch').mockRejectedValue(
+        new ChannelDispatchBusyError('another direct channel batch is still running'),
+    )
+    const response = await postBatch(batch({
+        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+    }))
+    expect(response.status).toBe(409)
+    await response.text()
+})
+
+it('maps an unreachable direct channel endpoint to 503', async () => {
+    vi.spyOn(runner, 'dispatchChannelBatch').mockRejectedValue(
+        new ChannelDispatchUnavailableError('loopback endpoint is not reachable'),
+    )
+    const response = await postBatch(batch({
+        target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+    }))
+    expect(response.status).toBe(503)
+    await response.text()
 })

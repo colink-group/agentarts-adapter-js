@@ -181,6 +181,126 @@ export class ProjectSessions {
     }
   }
 
+  /**
+   * Start one internal turn and return as soon as it is queued, without
+   * waiting for the model to finish. Direct CCE -> channel-router delivery uses
+   * this to acknowledge admission while the channel Router and its Worker keep
+   * running in the background. A busy session is reported instead of queued.
+   */
+  async start({
+    role,
+    sessionKey,
+    prompt,
+    installationId = null,
+    context = {},
+    entrySessionId = null,
+    timeoutMs,
+    beforeStart,
+  }) {
+    const key = buildSessionKey({
+      prefix: this.#config.sessionPrefix,
+      role,
+      installationId,
+      sessionKey,
+    })
+    this.#pending.set(key, (this.#pending.get(key) ?? 0) + 1)
+    try {
+      const eviction = this.#evicting.get(key)
+      if (eviction) await eviction
+      const binding = this.#identityBindingOf(key, {
+        role,
+        sessionKey,
+        installationId,
+        entrySessionId,
+      })
+      const release = await this.#acquire(key)
+      if (!release) {
+        const error = `会话 ${key} 的上一轮仍未结束，暂不投递新消息`
+        this.#lastError = error
+        return { ok: false, busy: true, error, role, sessionKey, sessionId: key }
+      }
+      let released = false
+      const done = () => {
+        if (released) return
+        released = true
+        release()
+      }
+      try {
+        const entry = await this.#session(binding)
+        entry.lastUsedAt = Date.now()
+        if (entry.busy) {
+          const error = `会话 ${binding.key} 的上一轮仍未结束，暂不投递新消息`
+          this.#lastError = error
+          return { ok: false, busy: true, error, role, sessionKey, sessionId: key }
+        }
+        this.#beginTurn(key)
+        if (typeof beforeStart === 'function') await beforeStart()
+        this.#applyTurnContext(binding, { context: recordOf(context) })
+        const text = dispatchPrompt(prompt, binding)
+        const agent = entry.agent
+        try {
+          agent.followup?.(userMessage(text))
+        } catch (error) {
+          const message = error?.message ?? String(error)
+          this.#lastError = message
+          this.#log(`会话 ${binding.key} 启动失败：${message}`)
+          return { ok: false, error: message, role, sessionKey, sessionId: key }
+        }
+        const idle = (async () => {
+          await (agent.whenIdle ? agent.whenIdle() : Promise.resolve())
+        })()
+        const busy = idle.then(() => {}, (error) => {
+          this.#log(`会话 ${binding.key} 回合失败：${error?.message ?? error}`)
+        })
+        entry.busy = busy
+        // The turn now owns the entry. Later dispatches must see the busy flag
+        // before touching the shared binding or current-batch files.
+        done()
+        busy.then(() => {
+          if (entry.busy === busy) {
+            entry.busy = null
+            entry.lastUsedAt = Date.now()
+          }
+        })
+        const budget = Math.max(
+          MIN_TURN_TIMEOUT_MS,
+          Number(timeoutMs) || this.#config.turnTimeoutMs,
+        )
+        const timer = setTimeout(() => {
+          try {
+            agent.cancel?.({
+              kind: 'hook',
+              reason: `project-assistant: 会话回合超时（${budget}ms）`,
+            })
+          } catch (cancelError) {
+            this.#log(`取消会话 ${binding.key} 失败：${cancelError?.message ?? cancelError}`)
+          }
+        }, budget)
+        timer.unref?.()
+        busy.finally(() => clearTimeout(timer)).catch(() => {})
+        return {
+          ok: true,
+          role,
+          sessionKey,
+          sessionId: key,
+          started: true,
+          done: busy,
+        }
+      } catch (error) {
+        const message = error?.message ?? String(error)
+        this.#lastError = message
+        this.#log(`会话 ${binding.key} 启动失败：${message}`)
+        return { ok: false, error: message, role, sessionKey, sessionId: key }
+      } finally {
+        done()
+      }
+    } finally {
+      const pending = (this.#pending.get(key) ?? 0) - 1
+      if (pending > 0) this.#pending.set(key, pending)
+      else this.#pending.delete(key)
+    }
+  }
+
   #identityBindingOf(key, request) {
     const binding = this.#bindings.get(key) ?? {}
     Object.assign(binding, {

@@ -279,3 +279,52 @@ test('reports a missing agents service as a normal turn failure', async () => {
   assert.equal(result.ok, false)
   assert.match(result.error, /agents/)
 })
+
+test('start queues a turn without waiting and reports the same session busy', async (t) => {
+  const { agents, bindings, sessions } = fixture(t)
+  let release
+  agents.gate = new Promise((resolve) => {
+    release = resolve
+  })
+  let beforeStart = 0
+  const started = await sessions.start({
+    role: 'router',
+    sessionKey: 'channel-router:channel-1',
+    prompt: 'judge the message',
+    installationId: 'inst',
+    context: { route: 'channel', sourceEventId: 'e1' },
+    beforeStart: () => {
+      beforeStart += 1
+    },
+  })
+  assert.equal(started.ok, true)
+  assert.equal(started.started, true)
+  assert.equal(beforeStart, 1)
+  assert.equal(bindings[0].route, 'channel')
+  assert.equal(bindings[0].sourceEventId, 'e1')
+
+  const second = await sessions.start({
+    role: 'router',
+    sessionKey: 'channel-router:channel-1',
+    prompt: 'second',
+    installationId: 'inst',
+    beforeStart: () => {
+      beforeStart += 1
+    },
+  })
+  assert.equal(second.ok, false)
+  assert.equal(second.busy, true)
+  assert.equal(beforeStart, 1)
+
+  release()
+  await started.done
+  await new Promise((resolve) => setImmediate(resolve))
+  const third = await sessions.start({
+    role: 'router',
+    sessionKey: 'channel-router:channel-1',
+    prompt: 'third',
+    installationId: 'inst',
+  })
+  assert.equal(third.ok, true)
+  await third.done
+})

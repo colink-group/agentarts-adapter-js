@@ -4,7 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { ProjectTicketEngine, ticketLedgerPath } from '../src/ticket-engine.js'
+import {
+  ProjectTicketEngine,
+  channelRouterPromptBatch,
+  ticketLedgerPath,
+} from '../src/ticket-engine.js'
 
 const sourceEventId = 'src_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
@@ -387,6 +391,46 @@ test('a multi-event batch requires the project router to name each source event'
     )
     assert.equal(result.decision, 'delegate')
     assert.match(result.next.prompt, /第二条事件/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a multi-event channel batch can name each event and gets a per-event prompt', async () => {
+  const { dir, event } = setupBatch()
+  const second = { ...event, sourceEventId: 'src_dddddddd-dddd-4ddd-8ddd-dddddddddddd', text: '@灵犀 第二条' }
+  writeFileSync(join(dir, '.aa-v2', 'current-batch.json'), JSON.stringify({
+    batchId: 'batch-1',
+    installationId: 'inst-1',
+    aaInstanceId: 'aa-1',
+    sourceEventIds: [event.sourceEventId, second.sourceEventId],
+    events: [event, second],
+    routerInstructions: [{ name: '只处理发布', instruction: '非发布事项一律忽略。' }],
+  }))
+  try {
+    const prompt = channelRouterPromptBatch([event, second], 'batch-1', [
+      { name: '只处理发布', instruction: '非发布事项一律忽略。' },
+    ])
+    assert.match(prompt, /本批共有 2 条事件/)
+    assert.match(prompt, new RegExp(event.sourceEventId))
+    assert.match(prompt, new RegExp(second.sourceEventId))
+    assert.match(prompt, /显式传入该事件的 sourceEventId/)
+    assert.match(prompt, /只处理发布/)
+
+    const engine = engineFor(dir)
+    const result = await engine.call('router_decide', {
+      kind: 'accept',
+      title: '第二条',
+      scope: '只处理第二条',
+      sourceEventId: second.sourceEventId,
+    }, {
+      route: 'channel',
+      installationId: 'inst-1',
+      batchId: 'batch-1',
+      channelId: 'channel-1',
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.ticket.sourceEventId, second.sourceEventId)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

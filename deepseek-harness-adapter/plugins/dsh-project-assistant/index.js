@@ -19,6 +19,7 @@
 import { CceBridge } from './src/bridge.js'
 import { resolveConfig } from './src/config.js'
 import { readCurrentBatch } from './src/current-batch.js'
+import { startDirectChannelDispatch } from './src/direct-channel-dispatch.js'
 import { createLogger } from './src/log.js'
 import { registerMcpToolsForAgent } from './src/mcp-registration.js'
 import { ENTRY_GUIDANCE, V2_ROOT_ROUTER_GUIDANCE } from './src/prompts.js'
@@ -155,6 +156,27 @@ export function apply(ctx) {
     timeoutMs: next.timeoutMs ?? V2_DISPATCH_TIMEOUT_MS,
     signal,
   })
+
+  // CCE can target the channel Router directly without waking the platform
+  // root project Router. The adapter calls this loopback service after
+  // starting DSH. The handler itself refuses to dispatch unless v2 config is
+  // present, so the endpoint can start before the config file is written.
+  if (typeof ctx.effect === 'function') {
+    try {
+      const direct = startDirectChannelDispatch({
+        ctx,
+        baseDir: process.env.DSH_AGENT_CWD || process.cwd(),
+        sessions,
+        log,
+      })
+      direct.ready.catch((error) => {
+        log.warn(`direct channel dispatch unavailable: ${error?.message ?? error}`)
+      })
+      log.info('direct channel dispatch started')
+    } catch (error) {
+      log.warn(`direct channel dispatch failed to start: ${error?.message ?? error}`)
+    }
+  }
 
   ctx.on('agent/created', async ({ agent }) => {
     if (!agent?.ctx || typeof agent.ctx.tools?.register !== 'function') return

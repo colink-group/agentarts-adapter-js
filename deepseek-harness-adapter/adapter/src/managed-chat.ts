@@ -79,6 +79,8 @@ export interface ManagedChatController {
      * has started; the turn itself continues in the background.
      */
     deliver(request: MachineDeliveryRequest): Promise<MachineDeliveryReceipt>
+    /** True while any Managed Chat turn is active or being started. */
+    hasActiveTurn(): boolean
 }
 
 function protocolError(error: unknown): never {
@@ -398,6 +400,9 @@ export function mountManagedChat(app: AgentArtsRuntimeApp, runner: DshRunner): M
     })
     return {
         registration,
+        hasActiveTurn() {
+            return active.size > 0
+        },
         async deliver(request) {
             const controller = new AbortController()
             const ctx: ManagedChatContext = {

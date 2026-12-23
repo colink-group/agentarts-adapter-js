@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -292,6 +292,42 @@ test('v2 root Router never registers CCE MCP tools even when the batch declares 
       ['router_decide', 'router_unfinished'],
     )
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v2 plugin publishes its loopback direct-channel endpoint and removes it on dispose', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-index-direct-'))
+  mkdirSync(join(dir, '.aa-v2'), { recursive: true })
+  writeFileSync(join(dir, '.aa-v2', 'config.json'), JSON.stringify({
+    appServiceUrl: 'https://cce.example.test',
+    aaApiKey: 'aa-key',
+  }))
+  const cleanups = []
+  const ctx = {
+    logger: { info() {}, warn() {} },
+    on() {
+      return () => {}
+    },
+    get() {
+      return undefined
+    },
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+      return () => {}
+    },
+  }
+  try {
+    withEnv({ DSH_AGENT_CWD: dir }, () => apply(ctx))
+    const discovery = join(dir, '.aa-v2', 'direct-channel.json')
+    for (let attempt = 0; attempt < 100 && !existsSync(discovery); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(existsSync(discovery), true)
+    assert.equal(JSON.parse(readFileSync(discovery, 'utf8')).service, 'dsh-project-assistant')
+  } finally {
+    for (const cleanup of cleanups) await cleanup()
     rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -126,7 +126,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
           channelId: { type: 'string', description: 'delegate 时必填：交给哪个频道级 router' },
           channelName: { type: 'string', description: '频道展示名（可选）' },
           ticketId: { type: 'string', description: 'attach / stop 时指向那张工单' },
-          sourceEventId: { type: 'string', description: '项目 Router 会话逐条指明事件；频道级/Worker 上下文由插件注入' },
+          sourceEventId: { type: 'string', description: '多事件批次必须逐条传入对应事件的 sourceEventId；单事件或 Worker 上下文可由插件注入' },
           rules: { type: 'array', items: { type: 'string' }, description: '命中的规则名' },
           note: { type: 'string', description: '给人看的路由理由（≤30 词）' },
         },

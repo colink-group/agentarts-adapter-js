@@ -171,12 +171,42 @@ function channelRouterPrompt(event, batchId, rules = []) {
     '【灵犀 · 频道级 router 任务】',
     eventBlock(event, batchId),
     '',
-    '这是项目助手从项目级 router 转来的频道事件。请只处理这一条：',
+    '这是项目助手从项目级 router 或 CCE 直接投递来的频道事件。请只处理这一条：',
     '- 调用 router_decide 提交结论；本会话是频道级 router，不能 delegate。',
     '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。',
     '- 只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
     '- 如果消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop；不要因为它是聊天、问答、解释、建议或请求就接单。',
     '- 如果不该接单：kind="ignore" 或 kind="stop"。',
+    '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
+  ]
+  if (rules.length > 0) {
+    lines.push(
+      '',
+      '管理员配置的 Router 提示词（必须遵守；与上面的流程冲突时以本段为准）：',
+      ...rules.map((rule) => `- ${rule.name}：${rule.instruction}`),
+    )
+  }
+  return lines.join('\n')
+}
+
+export function channelRouterPromptBatch(events, batchId, rules = []) {
+  if (!Array.isArray(events) || events.length === 0) {
+    throw new Error('频道级 router 批次至少需要一条事件')
+  }
+  if (events.length === 1) return channelRouterPrompt(events[0], batchId, rules)
+  const blocks = events.map((event) => eventBlock(event, batchId)).join('\n\n---\n\n')
+  const lines = [
+    '【灵犀 · 频道级 router 批量任务】',
+    `本批共有 ${events.length} 条事件，全部属于同一频道。请逐条处理，每条事件分别调用一次 router_decide，并传对应的 sourceEventId：`,
+    '',
+    blocks,
+    '',
+    '处理要求：',
+    '- 本会话是频道级 router，只能 accept / attach / stop / ignore，不能 delegate。',
+    '- 必须为每条事件各调用一次 router_decide，并显式传入该事件的 sourceEventId；不能只处理第一条。',
+    '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。',
+    '- 只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
+    '- 如果某条消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，对该条必须 ignore 或 stop；不要因为它是聊天、问答、解释、建议或请求就接单。',
     '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
   ]
   if (rules.length > 0) {

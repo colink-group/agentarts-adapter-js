@@ -12,6 +12,11 @@ import {
 } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { DshRunner } from './dsh.js'
 import type { ManagedChatController } from './managed-chat.js'
+import {
+    ChannelDispatchBusyError,
+    ChannelDispatchRejectedError,
+    ChannelDispatchUnavailableError,
+} from './channel-dispatch.js'
 import { deploymentPrincipal } from './protocol-options.js'
 import type { AcpMcpServer } from '@agentarts/harness-dsh-runtime'
 
@@ -64,9 +69,11 @@ interface EventTarget {
  *
  * The AA runtime entry API key is enforced by the platform gateway; this
  * ingress deliberately does not implement a second authentication scheme.
- * It commits the batch into the same Managed Chat conversation used by the
- * page, durably records the server-side `from` target for each source event,
- * and only then acknowledges the batch.
+ * A channel-targeted batch is sent to the internal channel Router through the
+ * plugin's loopback endpoint without creating a platform-root project Router
+ * turn. Other batches commit into the platform Managed Chat conversation.
+ * In both cases it durably records the server-side `from` target for each
+ * source event and only then acknowledges the batch.
  *
  * The DSH project-assistant bundle reads the event target files when the model
  * calls its native `reply` tool, so the model never supplies `from`.
@@ -74,6 +81,7 @@ interface EventTarget {
 export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
     managedChat: ManagedChatController): ProtocolRegistration {
     const inflight = new Set<string>()
+    let admitting = false
 
     const protocol: RuntimeProtocol = {
         routes: [
@@ -100,6 +108,7 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                 throw new ProtocolHttpError(409, 'BATCH_IN_PROGRESS', 'this batch is already being admitted')
             }
             inflight.add(batch.batchId)
+            let claimedAdmission = false
             try {
                 const base = stateDirectory(runner)
                 const accepted = await readAccepted(base, batch.batchId)
@@ -114,42 +123,73 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                     })
                 }
 
+                if (admitting) {
+                    throw new ProtocolHttpError(409, 'BATCH_IN_PROGRESS', 'another machine batch is being admitted')
+                }
+                admitting = true
+                claimedAdmission = true
                 const requestId = `machine:${batch.batchId}`
-                await managedChat.deliver({
-                    principal: deploymentPrincipal,
-                    sessionId: batch.sessionId,
-                    requestId,
-                    query: batchQuery(batch),
-                    // Only write the event targets and current batch after
-                    // the session turn lock is taken. A busy 409 must leave
-                    // the active turn's source context untouched.
-                    beforeLaunch: async () => {
-                        const now = new Date().toISOString()
-                        await Promise.all(batch.events.map(event => writeEventTarget(base, {
-                            sourceEventId: event.sourceEventId,
-                            installationId: batch.installationId,
-                            aaInstanceId: batch.aaInstanceId,
-                            sessionId: batch.sessionId,
-                            batchId: batch.batchId,
-                            target: batch.target,
-                            createdAt: now,
-                        })))
-                        await writeJson(join(base, 'current-batch.json'), {
-                            batchId: batch.batchId,
-                            installationId: batch.installationId,
-                            aaInstanceId: batch.aaInstanceId,
-                            sessionId: batch.sessionId,
-                            target: batch.target,
-                            sourceEventIds: batch.events.map(event => event.sourceEventId),
-                            events: batch.events,
-                            routerInstructions: batch.routerInstructions,
-                            // Keep credentials out of the durable batch file;
-                            // the Worker MCP bridge rebuilds auth from v2 config.
-                            mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
-                            updatedAt: now,
-                        })
-                    },
-                })
+                if (batch.target.role === 'channel_router') {
+                    if (managedChat.hasActiveTurn()) {
+                        throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'the root project Router is still active')
+                    }
+                    const receipt = await runner.dispatchChannelBatch({
+                        batchId: batch.batchId,
+                        installationId: batch.installationId,
+                        aaInstanceId: batch.aaInstanceId,
+                        sessionId: batch.sessionId,
+                        target: batch.target,
+                        events: batch.events,
+                        routerInstructions: batch.routerInstructions,
+                        // Keep credentials out of the loopback request and the
+                        // durable batch file; Worker setup rebuilds auth from v2 config.
+                        mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
+                    })
+                    if (receipt?.started !== true) {
+                        throw new ChannelDispatchUnavailableError(
+                            'direct channel dispatch did not confirm the channel Router start',
+                        )
+                    }
+                } else {
+                    if (await runner.isDirectChannelBusy()) {
+                        throw new ProtocolHttpError(409, 'CHANNEL_ROUTER_BUSY', 'a direct channel Router is still active')
+                    }
+                    await managedChat.deliver({
+                        principal: deploymentPrincipal,
+                        sessionId: batch.sessionId,
+                        requestId,
+                        query: batchQuery(batch),
+                        // Only write the event targets and current batch after
+                        // the session turn lock is taken. A busy 409 must leave
+                        // the active turn's source context untouched.
+                        beforeLaunch: async () => {
+                            const now = new Date().toISOString()
+                            await Promise.all(batch.events.map(event => writeEventTarget(base, {
+                                sourceEventId: event.sourceEventId,
+                                installationId: batch.installationId,
+                                aaInstanceId: batch.aaInstanceId,
+                                sessionId: batch.sessionId,
+                                batchId: batch.batchId,
+                                target: batch.target,
+                                createdAt: now,
+                            })))
+                            await writeJson(join(base, 'current-batch.json'), {
+                                batchId: batch.batchId,
+                                installationId: batch.installationId,
+                                aaInstanceId: batch.aaInstanceId,
+                                sessionId: batch.sessionId,
+                                target: batch.target,
+                                sourceEventIds: batch.events.map(event => event.sourceEventId),
+                                events: batch.events,
+                                routerInstructions: batch.routerInstructions,
+                                // Keep credentials out of the durable batch file;
+                                // the Worker MCP bridge rebuilds auth from v2 config.
+                                mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
+                                updatedAt: now,
+                            })
+                        },
+                    })
+                }
 
                 const record: AcceptedBatch = {
                     batchId: batch.batchId,
@@ -178,12 +218,22 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                 })
             } catch (error) {
                 if (error instanceof ProtocolHttpError) throw error
+                if (error instanceof ChannelDispatchBusyError) {
+                    throw new ProtocolHttpError(409, 'CHANNEL_ROUTER_BUSY', error.message)
+                }
+                if (error instanceof ChannelDispatchRejectedError) {
+                    throw new ProtocolHttpError(error.statusCode, error.code, error.message)
+                }
+                if (error instanceof ChannelDispatchUnavailableError) {
+                    throw new ProtocolHttpError(503, 'AA_DELIVERY_FAILED', error.message)
+                }
                 console.error('[machine-ingress] batch admission failed', {
                     batchId: batch.batchId,
                     error: error instanceof Error ? error.message : String(error),
                 })
                 throw new ProtocolHttpError(503, 'AA_DELIVERY_FAILED', 'The batch could not be admitted')
             } finally {
+                if (claimedAdmission) admitting = false
                 inflight.delete(batch.batchId)
             }
         },

@@ -32,7 +32,7 @@ export function rolePrompt(role, binding) {
   if (role === 'router' && binding?.route === 'project') {
     head = '你是项目级 router 会话。只负责判断项目级路由结论；必须调用 router_decide（只能 delegate / attach / stop / ignore，不能 accept）或 router_unfinished 提交。只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 delegate 给频道 Router，交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。消息 @ 的是其他人、正文没有点名灵犀或项目助手，或没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不得 delegate 或回复。router_decide 返回 next 时，插件会自动创建下一个内部会话；你只需提交一次结论，不要调用 reply，不要直接回复用户；你就是灵犀，只有 Worker 能 reply。'
   } else if (role === 'router' && binding?.route === 'channel') {
-    head = '你是频道级 router 会话。只负责判断频道级路由结论；必须调用 router_decide（只能 accept / attach / stop / ignore，不能 delegate）或 router_unfinished 提交。只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。消息 @ 的是其他人、正文没有点名灵犀或项目助手，或没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不得 accept 或回复。router_decide 返回 next 时，插件会自动创建 worker 会话；你只需提交一次结论，不要调用 reply，不要直接回复用户。'
+    head = '你是频道级 router 会话。只负责判断频道级路由结论；必须调用 router_decide（只能 accept / attach / stop / ignore，不能 delegate）或 router_unfinished 提交。单事件只需提交一次结论；多事件批次必须逐条调用并显式传对应的 sourceEventId。只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。消息 @ 的是其他人、正文没有点名灵犀或项目助手，或没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不得 accept 或回复。router_decide 返回 next 时，插件会自动创建 worker 会话；不要调用 reply，不要直接回复用户。'
   } else if (role === 'router') {
     head = '你是项目助手的 router 会话。只负责判断路由结论；必须调用 router_decide 或 router_unfinished 提交，不要调用 reply，不要直接回复用户。'
   } else {
