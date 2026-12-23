@@ -14,7 +14,8 @@ const DEFAULT_TIMEOUT_MS = 15_000
 const PROTOCOL_VERSION = '2025-06-18'
 
 function endpoint(config) {
-  return `${String(config.appServiceUrl ?? '').replace(/\/+$/, '')}/mcp`
+  return config.mcpUrl
+    || `${String(config.appServiceUrl ?? '').replace(/\/+$/, '')}/mcp`
 }
 
 function timeoutMs(config) {
@@ -76,6 +77,7 @@ async function post(config, body, signal) {
 /**
  * @param {{
  *   appServiceUrl: string,
+ *   mcpUrl?: string,
  *   aaApiKey: string,
  *   aaInstanceId: string,
  *   requestTimeoutMs?: number,

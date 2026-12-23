@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import type { IncomingHttpHeaders } from 'node:http'
+import { validateHeaderName, validateHeaderValue, type IncomingHttpHeaders } from 'node:http'
 import { dirname, join } from 'node:path'
 import {
     JsonResponse,
@@ -13,11 +13,14 @@ import {
 import type { DshRunner } from './dsh.js'
 import type { ManagedChatController } from './managed-chat.js'
 import { deploymentPrincipal } from './protocol-options.js'
+import type { AcpMcpServer } from '@agentarts/harness-dsh-runtime'
 
 const MAX_BATCH_BYTES = 1024 * 1024
 const BODY_TIMEOUT_MS = 10_000
 const MAX_EVENTS = 1000
 const MAX_ID_LENGTH = 512
+const MAX_MCP_SERVERS = 8
+const MAX_MCP_HEADERS = 64
 const STATE_DIR = '.aa-v2'
 
 interface TargetRef {
@@ -33,6 +36,7 @@ interface MachineBatch {
     target: TargetRef
     events: Array<Record<string, unknown> & { sourceEventId: string }>
     routerInstructions: Array<{ name: string; instruction: string }>
+    mcpServers: AcpMcpServer[]
 }
 
 interface AcceptedBatch {
@@ -139,6 +143,9 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                             sourceEventIds: batch.events.map(event => event.sourceEventId),
                             events: batch.events,
                             routerInstructions: batch.routerInstructions,
+                            // Keep credentials out of the durable batch file;
+                            // the Worker MCP bridge rebuilds auth from v2 config.
+                            mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
                             updatedAt: now,
                         })
                     },
@@ -212,6 +219,7 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
     }
     const target = parseTarget(body.target)
     const routerInstructions = parseRouterInstructions(body.routerInstructions)
+    const mcpServers = parseMcpServers(body.mcpServers)
     const events = body.events.map((entry, index) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
             throw new ProtocolHttpError(400, 'INVALID_BATCH', `events[${index}] must be an object`)
@@ -225,7 +233,90 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
         }
         return { ...event, sourceEventId } as Record<string, unknown> & { sourceEventId: string }
     })
-    return { batchId, installationId, aaInstanceId, sessionId, target, events, routerInstructions }
+    return { batchId, installationId, aaInstanceId, sessionId, target, events, routerInstructions, mcpServers }
+}
+
+function parseMcpServers(value: unknown): AcpMcpServer[] {
+    if (value === undefined) return []
+    if (!Array.isArray(value)) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', 'mcpServers must be an array')
+    }
+    if (value.length > MAX_MCP_SERVERS) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH', `mcpServers must contain at most ${MAX_MCP_SERVERS} entries`)
+    }
+    const names = new Set<string>()
+    const servers: AcpMcpServer[] = []
+    for (const [index, entry] of value.entries()) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH', `mcpServers[${index}] must be an object`)
+        }
+        const item = entry as Record<string, unknown>
+        const name = optionalString(item.name)
+        if (!name || name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `mcpServers[${index}].name must be a non-empty string without control characters`)
+        }
+        if (names.has(name)) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH', `mcpServers contains duplicate name: ${name}`)
+        }
+        names.add(name)
+        if (item.type !== 'http') {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `mcpServers[${index}].type must be "http"`)
+        }
+        const url = optionalString(item.url)
+        if (!url) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH', `mcpServers[${index}].url is required`)
+        }
+        try {
+            const parsed = new URL(url)
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('protocol')
+        } catch {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `mcpServers[${index}].url must be a valid http(s) URL`)
+        }
+        const headers = parseMcpHeaders(item.headers, index)
+        servers.push({ name, type: 'http', url, headers })
+    }
+    return servers
+}
+
+function parseMcpHeaders(value: unknown, serverIndex: number): Array<{ name: string; value: string }> {
+    if (value === undefined) return []
+    if (!Array.isArray(value) || value.length > MAX_MCP_HEADERS) {
+        throw new ProtocolHttpError(400, 'INVALID_BATCH',
+            `mcpServers[${serverIndex}].headers must be an array of at most ${MAX_MCP_HEADERS} entries`)
+    }
+    const seen = new Set<string>()
+    const headers: Array<{ name: string; value: string }> = []
+    for (const [headerIndex, entry] of value.entries()) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `mcpServers[${serverIndex}].headers[${headerIndex}] must be an object`)
+        }
+        const item = entry as Record<string, unknown>
+        const name = optionalString(item.name)
+        const headerValue = typeof item.value === 'string' ? item.value : undefined
+        if (!name || headerValue === undefined) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `mcpServers[${serverIndex}].headers[${headerIndex}] must have name and value`)
+        }
+        try {
+            validateHeaderName(name)
+            validateHeaderValue(name, headerValue)
+        } catch {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `mcpServers[${serverIndex}].headers[${headerIndex}] is invalid`)
+        }
+        const identity = name.toLowerCase()
+        if (seen.has(identity)) {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `mcpServers[${serverIndex}].headers contains duplicate name: ${name}`)
+        }
+        seen.add(identity)
+        headers.push({ name, value: headerValue })
+    }
+    return headers
 }
 
 function parseRouterInstructions(value: unknown): Array<{ name: string; instruction: string }> {

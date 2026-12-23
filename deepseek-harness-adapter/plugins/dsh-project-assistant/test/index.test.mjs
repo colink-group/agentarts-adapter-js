@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { apply, registerWorkerReplyTool } from '../index.js'
+import { registerMcpToolsForAgent } from '../src/mcp-registration.js'
 import { rolePrompt } from '../src/prompts.js'
 
 function withEnv(env, fn) {
@@ -151,7 +152,7 @@ test('v2 mode registers project-router tools without reply on external sessions'
   }
 })
 
-test('v2 mode registers CCE MCP tools and injects the current source event', async () => {
+test('v2 mode keeps CCE MCP tools off the root Router and registers them for a Worker', async () => {
   const requests = []
   const server = createServer((req, res) => {
     let text = ''
@@ -209,11 +210,38 @@ test('v2 mode registers CCE MCP tools and injects the current source event', asy
     }
     assert.deepEqual(
       external.registered.map((tool) => tool.name),
-      ['router_decide', 'router_unfinished', 'colink_app_find'],
+      ['router_decide', 'router_unfinished'],
     )
-    const tool = external.registered.find((item) => item.name === 'colink_app_find')
-    const result = await tool.execute({ query: 'needle' }, {})
-    assert.deepEqual(result, { content: [{ type: 'text', text: 'found' }] })
+
+    const internal = fakeAgent('project-assistant:worker:installation-1:t1')
+    const internalCount = await registerMcpToolsForAgent({
+      agentCtx: internal.agent.ctx,
+      v2: {
+        enabled: true,
+        appServiceUrl: 'http://127.0.0.1:9',
+        aaApiKey: 'aa-key',
+        aaInstanceId: 'aa-instance',
+        requestTimeoutMs: 5_000,
+      },
+      batch: {
+        sourceEventId: 'event-1',
+        aaInstanceId: 'aa-instance',
+        mcpServers: [{
+          name: 'colink',
+          type: 'http',
+          url: `http://127.0.0.1:${server.address().port}/mcp`,
+          headers: [],
+        }],
+      },
+      baseDir: dir,
+      log: { info() {}, warn() {} },
+    })
+    assert.equal(internalCount, 1)
+    assert.deepEqual(internal.registered.map((tool) => tool.name), ['colink_app_find'])
+    const internalTool = internal.registered.find((item) => item.name === 'colink_app_find')
+    assert.deepEqual(await internalTool.execute({ query: 'needle' }, {}), {
+      content: [{ type: 'text', text: 'found' }],
+    })
     const list = requests.find((item) => item.method === 'tools/list')
     assert.equal(list.body.params._meta.sourceEventId, 'event-1')
     const call = requests.find((item) => item.method === 'tools/call')
@@ -224,6 +252,46 @@ test('v2 mode registers CCE MCP tools and injects the current source event', asy
     assert.equal(call.body.params._meta.sourceEventId, 'event-1')
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v2 root Router never registers CCE MCP tools even when the batch declares mcpServers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-index-acp-mcp-'))
+  mkdirSync(join(dir, '.aa-v2'), { recursive: true })
+  writeFileSync(join(dir, '.aa-v2', 'config.json'), JSON.stringify({
+    appServiceUrl: 'http://127.0.0.1:9',
+    aaApiKey: 'aa-key',
+    aaInstanceId: 'aa-instance',
+  }))
+  writeFileSync(join(dir, '.aa-v2', 'current-batch.json'), JSON.stringify({
+    batchId: 'batch-1',
+    sourceEventIds: ['event-1'],
+    aaInstanceId: 'aa-instance',
+    mcpServers: [{
+      name: 'colink',
+      type: 'http',
+      url: 'https://cce.example.test/mcp',
+      headers: [{ name: 'Authorization', value: 'Bearer aa-key' }],
+    }],
+  }))
+  try {
+    const { listeners } = applyTo({ DSH_AGENT_CWD: dir })
+    const created = listeners.get('agent/created')
+    const external = fakeAgent('external-session')
+    const previous = process.env.DSH_AGENT_CWD
+    process.env.DSH_AGENT_CWD = dir
+    try {
+      await created({ agent: external.agent })
+    } finally {
+      if (previous === undefined) delete process.env.DSH_AGENT_CWD
+      else process.env.DSH_AGENT_CWD = previous
+    }
+    assert.deepEqual(
+      external.registered.map((tool) => tool.name),
+      ['router_decide', 'router_unfinished'],
+    )
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

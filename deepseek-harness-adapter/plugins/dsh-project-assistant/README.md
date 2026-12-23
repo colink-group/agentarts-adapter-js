@@ -192,12 +192,21 @@ The v2 path registers:
   it for the final reply.
 
 The AA machine ingress writes `.aa-v2/current-batch.json` and per-event
-`.aa-v2/events/<sha256(sourceEventId)>.json` files before the turn starts. The
-MCP tools are registered during `agent/created` before the first prompt.
+`.aa-v2/events/<sha256(sourceEventId)>.json` files before the turn starts. CCE
+includes its Streamable HTTP MCP server in the batch; the plugin uses that
+declaration for Worker sessions only. The platform root project Router and
+internal channel Routers deliberately receive no CoLink MCP tools. Those
+Worker tools keep the current batch's first `sourceEventId` for CCE's
+source-scoped tools.
 
-Current limits: tool calls use the first source event of the current machine
-batch, MCP tools are only registered when that batch file exists, and the MCP
-SDK is not used as a dependency. The page/configuration backend and a full
+DSH ACP's session-level `mcpServers` are mounted on the platform root Agent,
+which is the project Router, so they are not used for the Worker-only path.
+Internal Worker Agents are separate DSH Agents; the plugin mounts CCE's `/mcp`
+on them directly.
+
+Current limits: Worker MCP calls use the first source event of the current
+machine batch, and the plugin keeps using CCE's `/mcp` through its own small
+MCP client for that context. The page/configuration backend and a full
 target-to-session binder remain outside this plugin.
 
 ## Status

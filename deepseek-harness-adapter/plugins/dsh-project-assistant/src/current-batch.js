@@ -30,6 +30,22 @@ function routerInstructionsOf(value) {
   return out.slice(0, 100)
 }
 
+function mcpServersOf(value) {
+  return records(value)
+    .map((item) => ({
+      name: typeof item.name === 'string' ? item.name.trim() : '',
+      type: item.type === 'http' ? 'http' : '',
+      url: typeof item.url === 'string' ? item.url.trim() : '',
+      headers: records(item.headers)
+        .map((header) => ({
+          name: typeof header.name === 'string' ? header.name : '',
+          value: typeof header.value === 'string' ? header.value : '',
+        }))
+        .filter((header) => header.name),
+    }))
+    .filter((server) => server.name && server.type === 'http' && server.url)
+}
+
 export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || process.cwd()) {
   let raw
   try {
@@ -55,5 +71,6 @@ export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || pr
     installationId: typeof raw.installationId === 'string' ? raw.installationId : null,
     events,
     routerInstructions: routerInstructionsOf(raw.routerInstructions),
+    mcpServers: mcpServersOf(raw.mcpServers),
   }
 }

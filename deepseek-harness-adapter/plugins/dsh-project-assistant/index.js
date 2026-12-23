@@ -20,8 +20,7 @@ import { CceBridge } from './src/bridge.js'
 import { resolveConfig } from './src/config.js'
 import { readCurrentBatch } from './src/current-batch.js'
 import { createLogger } from './src/log.js'
-import { createMcpClient } from './src/mcp-client.js'
-import { createMcpToolDefinitions } from './src/mcp-tools.js'
+import { registerMcpToolsForAgent } from './src/mcp-registration.js'
 import { ENTRY_GUIDANCE, V2_ROOT_ROUTER_GUIDANCE } from './src/prompts.js'
 import { createReplyTool } from './src/reply-tool.js'
 import { createProjectRoleBridge } from './src/role-bridge.js'
@@ -68,58 +67,6 @@ export function registerWorkerReplyTool(agentCtx, v2, log) {
 }
 
 /**
- * Discover the CCE MCP tool catalogue for the admitted machine batch and
- * register it on the external DSH session. MCP discovery is best-effort: the
- * Worker reply tool is registered separately and does not depend on this.
- */
-async function registerMcpTools({ agent, v2, log, signal }) {
-  const baseDir = process.env.DSH_AGENT_CWD || process.cwd()
-  let batch
-  try {
-    batch = await readCurrentBatch(baseDir)
-  } catch (error) {
-    log.warn(`v2 MCP source context unreadable: ${error?.message ?? error}`)
-    return
-  }
-  if (!batch) {
-    log.info('v2 MCP tools skipped: no current machine batch')
-    return
-  }
-  const aaInstanceId = v2.aaInstanceId ?? batch.aaInstanceId
-  if (!aaInstanceId) {
-    log.warn('v2 MCP tools skipped: AA instance id is missing')
-    return
-  }
-  const client = createMcpClient({ ...v2, aaInstanceId })
-  let tools
-  try {
-    tools = await client.listTools({ sourceEventId: batch.sourceEventId, signal })
-  } catch (error) {
-    log.warn(`v2 MCP tools unavailable: ${error?.message ?? error}`)
-    return
-  }
-  let definitions
-  try {
-    definitions = createMcpToolDefinitions({ tools, client, baseDir })
-  } catch (error) {
-    log.warn(`v2 MCP tools could not be defined: ${error?.message ?? error}`)
-    return
-  }
-  let registered = 0
-  for (const definition of definitions) {
-    try {
-      agent.ctx.tools.register(definition)
-      registered += 1
-    } catch (error) {
-      if (!isDuplicateToolError(error)) {
-        log.warn(`v2 MCP tool ${definition.name} was not registered: ${error?.message ?? error}`)
-      }
-    }
-  }
-  log.info(`v2 MCP tools registered: ${registered}/${tools.length}`)
-}
-
-/**
  * @param {object} ctx - Cordis plugin context
  */
 export function apply(ctx) {
@@ -145,10 +92,11 @@ export function apply(ctx) {
   // role tools' onNext callback dispatches the next channel-router/worker turn.
   const setup = async (agentCtx, binding) => {
     const v2 = readV2Config(process.env)
+    const baseDir = process.env.DSH_AGENT_CWD || process.cwd()
     const roleBridge = createProjectRoleBridge({
       v2Config: v2,
       legacyBridge: bridge,
-      baseDir: process.env.DSH_AGENT_CWD || process.cwd(),
+      baseDir,
     })
     const definitions = createRoleTools({
       role: binding.role,
@@ -166,6 +114,23 @@ export function apply(ctx) {
         // tools. Treat only the duplicate as a no-op; real failures still surface.
         if (!isDuplicateToolError(error)) throw error
         log.warn(`tool ${definition.name} is already registered for ${binding.key}`)
+      }
+    }
+    // CoLink MCP tools are Worker-only. Router sessions (the platform root
+    // project Router and internal channel Routers) deliberately receive none.
+    if (binding.role === 'worker') {
+      try {
+        const batch = await readCurrentBatch(baseDir)
+        await registerMcpToolsForAgent({
+          agentCtx,
+          v2,
+          batch,
+          baseDir,
+          log,
+          signal: AbortSignal.timeout(v2.requestTimeoutMs ?? 15_000),
+        })
+      } catch (error) {
+        log.warn(`worker MCP tools unavailable: ${error?.message ?? error}`)
       }
     }
   }
@@ -191,7 +156,7 @@ export function apply(ctx) {
     signal,
   })
 
-  ctx.on('agent/created', async ({ agent, signal }) => {
+  ctx.on('agent/created', async ({ agent }) => {
     if (!agent?.ctx || typeof agent.ctx.tools?.register !== 'function') return
     if (isInternalSession(agent.id, config.sessionPrefix)) return
 
@@ -247,7 +212,6 @@ export function apply(ctx) {
       } catch (error) {
         log.warn(`注册 v2 项目 Router 提示失败（${String(agent.id)}）：${error?.message ?? error}`)
       }
-      await registerMcpTools({ agent, v2, log, signal })
       return
     }
     if (v2.error) log.warn(`v2 config ignored: ${v2.error}`)

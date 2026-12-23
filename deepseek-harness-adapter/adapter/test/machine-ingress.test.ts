@@ -149,6 +149,42 @@ it('commits a batch into the Managed Chat conversation and records the server-si
     })
 })
 
+it('keeps CCE MCP declarations for Worker sessions without attaching them to the root Router', async () => {
+    const turn = mockTurn()
+    const mcpServers = [{
+        name: 'colink',
+        type: 'http',
+        url: 'https://cce.example.test/mcp',
+        headers: [
+            { name: 'Authorization', value: 'Bearer test-aa-key' },
+            { name: 'X-AA-Instance-Id', value: 'aa-instance-1' },
+        ],
+    }]
+    const response = await postBatch(batch({ mcpServers }))
+    expect(response.status).toBe(200)
+    await response.text()
+    await vi.waitFor(() => expect(turn.run).toHaveBeenCalledOnce())
+    expect(turn.run.mock.calls[0]?.[0]).not.toHaveProperty('mcpServers')
+    const currentBatch = JSON.parse(await readFile(
+        join(runner.runtime.config.workspaceCwd, '.aa-v2', 'current-batch.json'), 'utf8'))
+    expect(currentBatch.mcpServers).toEqual(
+        mcpServers.map(({ name, type, url }) => ({ name, type, url })),
+    )
+    expect(JSON.stringify(currentBatch)).not.toContain('Bearer test-aa-key')
+    turn.finish('done')
+    await vi.waitFor(async () => expect(await history()).toContain('source-event-1'))
+})
+
+it('rejects non-HTTP MCP servers from the machine ingress', async () => {
+    const turn = mockTurn()
+    const response = await postBatch(batch({ mcpServers: [{
+        name: 'local', type: 'stdio', command: '/bin/sh',
+    }] }))
+    expect(response.status).toBe(400)
+    await response.text()
+    expect(turn.run).not.toHaveBeenCalled()
+})
+
 it('deduplicates an acknowledged batch and returns busy while a turn is active', async () => {
     const turn = mockTurn()
     const first = await postBatch(batch())
