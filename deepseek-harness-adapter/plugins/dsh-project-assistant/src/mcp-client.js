@@ -128,13 +128,16 @@ export function createMcpClient(config) {
       return Array.isArray(result?.tools) ? result.tools : []
     },
 
-    async callTool(name, args, { sourceEventId, signal } = {}) {
+    async callTool(name, args, { sourceEventId, workSessionId, signal } = {}) {
       await ensureInitialized(signal)
       const params = {
         name,
         arguments: args && typeof args === 'object' && !Array.isArray(args) ? args : {},
       }
-      if (sourceEventId) params._meta = { sourceEventId }
+      const meta = {}
+      if (sourceEventId) meta.sourceEventId = sourceEventId
+      if (workSessionId) meta.workSessionId = workSessionId
+      if (Object.keys(meta).length > 0) params._meta = meta
       const result = await rpc('tools/call', params, signal)
       if (!result || typeof result !== 'object' || Array.isArray(result)) {
         throw new Error('CCE MCP tools/call returned an invalid result')

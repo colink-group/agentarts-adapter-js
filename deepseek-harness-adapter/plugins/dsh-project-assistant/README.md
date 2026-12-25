@@ -12,10 +12,10 @@ runtime focused on three jobs:
    `worker_reply_draft` / `worker_remember` to CCE; v1 legacy role tools
    forward to the CCE HTTP bridge.
 
-It deliberately does **not** implement Inbox / Outbox / Timer, CoLink state,
-or a `webServer` dependency. Those remain outside AgentArts. In v2 it does open
-a loopback-only direct-channel admission endpoint for the adapter; see
-“Direct channel delivery” below.
+It deliberately does **not** implement Inbox / Outbox / Timer persistence,
+CoLink state, or a `webServer` dependency. Those remain outside AgentArts. In
+v2 it opens a loopback-only direct-admission endpoint for channel Routers and
+Timer work-session turns; see “Direct channel delivery” below.
 In v2 the ticket ledger lives in the AA scope; CCE remains the source for
 Inbox/Outbox, drafts and memory.
 
@@ -80,18 +80,20 @@ Internal router sessions:
 
 | Tool | Purpose |
 | --- | --- |
-| `router_decide` | Submit `accept` / `attach` / `stop` / `ignore` / `delegate`. |
+| `router_decide` | Submit `accept` / `attach` / `stop` / `ignore` / `delegate`. `accept` may pass `workSessionId` to continue an existing work session. |
 | `router_unfinished` | Mark the batch unfinished; CCE requeues it. |
+| `router_reply` | Internal agent-message reply: answer the sending work session and (by default) notify other active work sessions in the channel. Available only during an internal agent-message turn; never sends a CoLink user reply. |
 
 Internal worker sessions:
 
 | Tool | Purpose |
 | --- | --- |
 | `reply` | Send the final CoLink reply for a source event. This is the only session role that receives it. |
-| `worker_report` | Report `progress` / `waiting` / `ready` / `blocked` / `failed` / `dropped`. |
+| `worker_report` | Report `progress` / `waiting` / `ready` / `blocked` / `failed` / `dropped`. The summary is the work-session summary shown to the channel Router and page. |
 | `worker_reply_draft` | Ask CCE to create a draft in the triggerer's name. The plugin never confirms or sends it. |
 | `worker_remember` | Ask CCE to store a reusable project/ticket fact. |
 | `worker_handback` | Hand the ticket back to CCE. |
+| `agent_message` | Submit an internal agent-message to the channel Router. The Router is woken in an internal turn; it never makes this message user-visible. |
 
 Legacy v1 entry session:
 
@@ -189,7 +191,8 @@ The v2 path registers:
 - tools discovered from `POST {appServiceUrl}/mcp` through a small stateless
   JSON-RPC client (`initialize` / `tools/list` / `tools/call`). Every request
   carries Bearer `aaApiKey` and `X-AA-Instance-Id`; tool calls send
-  `_meta.sourceEventId`;
+  `_meta.sourceEventId` and, for Worker sessions, `_meta.workSessionId`
+  (the current ticket ID);
 - a short v2 system-prompt section. `reply` is deliberately not included in
   the MCP tool list, and normal MCP tool results do not pass through `reply`.
   Router prompts explicitly forbid calling `reply`; the Worker prompt requires
@@ -202,7 +205,9 @@ before starting the direct channel Router. CCE includes its Streamable HTTP MCP
 server in the batch; the plugin uses that declaration for Worker sessions only.
 The platform root project Router and internal channel Routers deliberately
 receive no CoLink MCP tools. Those Worker tools keep the current batch's first
-`sourceEventId` for CCE's source-scoped tools.
+`sourceEventId` for CCE's source-scoped tools. The Worker's `workSessionId` is
+read from the live binding at call time, not captured when the session is
+created.
 
 DSH ACP's session-level `mcpServers` are mounted on the platform root Agent,
 which is the project Router, so they are not used for the Worker-only path.
@@ -226,6 +231,26 @@ while a direct channel batch owns the single `current-batch.json`. Concurrent
 channel batches are refused with a retryable busy response instead of
 overwriting the active batch context. The platform root project Router is not
 invoked for direct channel batches.
+
+For a batch whose `target.role` is `work_session` (Timer), the adapter calls
+the same loopback server's `/dispatch-work-session` endpoint. The plugin finds
+the existing AA ticket, adopts the Timer source event IDs, writes the
+work_session target and current batch, and starts the existing
+`worker:<workSessionId>` session. A missing work session fails visibly; it does
+not fall back to a channel Router turn.
+
+## Internal agent-message
+
+Workers may call `agent_message`; the message is persisted under
+`.aa-v2/project-assistant/agent-messages.json`. The channel Router is woken in
+an internal turn whose binding carries `internalTurnId`. In that turn only
+`router_reply` is allowed for coordination: `router_decide` and
+`router_unfinished` are rejected. The Router's reply is delivered as internal
+messages to the sender and other active work sessions in the same channel.
+Workers receiving such a message also run with `internalTurnId`; their `reply`
+tool rejects user-visible replies in that turn, while `agent_message` remains
+available. Internal messages are processed serially and are not a substitute
+for the Worker's final CoLink reply.
 
 Current limits: Worker MCP calls use the first source event of the current
 machine batch, and the plugin keeps using CCE's `/mcp` through its own small

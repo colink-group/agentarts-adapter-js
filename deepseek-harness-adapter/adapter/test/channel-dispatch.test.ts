@@ -10,6 +10,7 @@ import {
     ChannelDispatchUnavailableError,
     directChannelBusy,
     dispatchChannelBatch,
+    dispatchWorkSessionBatch,
 } from '../src/channel-dispatch.js'
 
 let directory: string
@@ -112,4 +113,33 @@ it('reports no direct dispatch when the plugin has not published an endpoint', a
         request: request(),
         discoveryTimeoutMs: 100,
     })).rejects.toBeInstanceOf(ChannelDispatchUnavailableError)
+})
+
+it('posts a Timer work-session batch to the work-session endpoint', async () => {
+    const seen: Array<{ url?: string; body?: string }> = []
+    await listen((incoming, response) => {
+        let body = ''
+        incoming.on('data', (chunk) => { body += chunk })
+        incoming.on('end', () => {
+            seen.push({ url: incoming.url, body })
+            response.writeHead(200, { 'content-type': 'application/json' })
+            response.end(JSON.stringify({
+                ok: true, started: true, duplicate: false, sessionId: 'worker-session',
+            }))
+        })
+    })
+    const receipt = await dispatchWorkSessionBatch({
+        baseDir: directory,
+        request: {
+            ...request(),
+            target: { role: 'work_session', key: { workSessionId: 'ticket-1' } },
+            channelPrompt: '只关注发布事项。',
+        },
+    })
+    expect(receipt).toMatchObject({ started: true, sessionId: 'worker-session' })
+    expect(seen[0]?.url).toBe('/dispatch-work-session')
+    expect(JSON.parse(seen[0]?.body ?? '{}')).toMatchObject({
+        target: { role: 'work_session', key: { workSessionId: 'ticket-1' } },
+        channelPrompt: '只关注发布事项。',
+    })
 })

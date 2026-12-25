@@ -12,6 +12,8 @@ export interface ChannelDispatchRequest {
     target: { role: string; key: Record<string, unknown> }
     events: Array<Record<string, unknown> & { sourceEventId: string }>
     routerInstructions: Array<{ name: string; instruction: string }>
+    /** Project-level channel prompt shared by all channels. */
+    channelPrompt?: string
     /** Sanitized: the plugin never receives MCP Authorization headers. */
     mcpServers: Array<{ name: string; type?: string; url?: string }>
 }
@@ -146,16 +148,19 @@ async function requestWithDiscovery(
     }
 }
 
-export async function dispatchChannelBatch(options: {
-    baseDir: string
-    request: ChannelDispatchRequest
-    signal?: AbortSignal
-    discoveryTimeoutMs?: number
-}): Promise<ChannelDispatchReceipt> {
+async function dispatchDirectBatch(
+    path: '/dispatch-channel' | '/dispatch-work-session',
+    options: {
+        baseDir: string
+        request: ChannelDispatchRequest
+        signal?: AbortSignal
+        discoveryTimeoutMs?: number
+    },
+): Promise<ChannelDispatchReceipt> {
     const discoveryTimeoutMs = options.discoveryTimeoutMs ?? 15_000
     const result = await requestWithDiscovery(
         options.baseDir,
-        '/dispatch-channel',
+        path,
         { method: 'POST', body: JSON.stringify(options.request) },
         discoveryTimeoutMs,
         options.signal,
@@ -170,10 +175,28 @@ export async function dispatchChannelBatch(options: {
     }
     const code = errorCode(result.body) ?? 'DIRECT_DISPATCH_FAILED'
     const message = errorMessage(result.body, `direct channel dispatch returned HTTP ${result.status}`)
-    if (result.status === 400 || result.status === 401) {
+    if (result.status === 400 || result.status === 401 || result.status === 404) {
         throw new ChannelDispatchRejectedError(code, message, result.status)
     }
     throw new ChannelDispatchUnavailableError(message)
+}
+
+export async function dispatchChannelBatch(options: {
+    baseDir: string
+    request: ChannelDispatchRequest
+    signal?: AbortSignal
+    discoveryTimeoutMs?: number
+}): Promise<ChannelDispatchReceipt> {
+    return dispatchDirectBatch('/dispatch-channel', options)
+}
+
+export async function dispatchWorkSessionBatch(options: {
+    baseDir: string
+    request: ChannelDispatchRequest
+    signal?: AbortSignal
+    discoveryTimeoutMs?: number
+}): Promise<ChannelDispatchReceipt> {
+    return dispatchDirectBatch('/dispatch-work-session', options)
 }
 
 export async function directChannelBusy(options: {

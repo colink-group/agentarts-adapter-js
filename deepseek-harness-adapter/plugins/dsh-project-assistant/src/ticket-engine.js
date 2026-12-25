@@ -44,6 +44,8 @@ const TERMINAL_TICKET_STATES = {
   failed: 'failed',
   dropped: 'dropped',
 }
+const WORK_SESSION_LIMIT = 20
+const WORK_SESSION_SUMMARY_LIMIT = 600
 
 /** One in-process queue per ledger path; the DSH child is the only writer. */
 const ledgerLocks = new Map()
@@ -147,7 +149,147 @@ async function withLedger(path, fn) {
   }
 }
 
+function ticketSourceIdsOf(ticket) {
+  const ids = []
+  if (textOf(ticket?.sourceEventId)) ids.push(textOf(ticket.sourceEventId))
+  if (Array.isArray(ticket?.sourceEventIds)) {
+    for (const id of ticket.sourceEventIds) {
+      const value = textOf(id)
+      if (value && !ids.includes(value)) ids.push(value)
+    }
+  }
+  return ids
+}
+
+function ticketForSourceEvent(ledger, installationId, sourceEventId) {
+  return ledger.tickets.find((ticket) =>
+    textOf(ticket.installationId) === installationId
+    && ticketSourceIdsOf(ticket).includes(sourceEventId)) ?? null
+}
+
+function latestReportSummary(ledger, ticketId) {
+  let latest = null
+  for (const report of ledger.reports ?? []) {
+    if (textOf(report?.ticketId) !== ticketId) continue
+    if (!latest || String(report.createdAt ?? '') > String(latest.createdAt ?? '')) latest = report
+  }
+  return textOf(latest?.summary)
+}
+
+function workSessionItems(ledger, installationId, channelId, limit = WORK_SESSION_LIMIT) {
+  const items = []
+  for (const ticket of ledger.tickets ?? []) {
+    if (textOf(ticket.installationId) !== installationId) continue
+    if (channelId && textOf(ticket.channelId) !== channelId) continue
+    const summary = latestReportSummary(ledger, textOf(ticket.ticketId))
+      || textOf(ticket.summary)
+      || textOf(ticket.title)
+    items.push({
+      workSessionId: textOf(ticket.ticketId),
+      ticketId: textOf(ticket.ticketId),
+      title: textOf(ticket.title),
+      summary: summary.slice(0, WORK_SESSION_SUMMARY_LIMIT),
+      status: textOf(ticket.status) || 'accepted',
+      channelId: textOf(ticket.channelId),
+      updatedAt: textOf(ticket.updatedAt),
+    })
+  }
+  items.sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
+  return items.slice(0, Math.max(0, limit))
+}
+
+/** Read-only work-session summaries for a channel Router prompt. */
+export async function readWorkSessions(
+  baseDir,
+  installationId,
+  channelId,
+  limit = WORK_SESSION_LIMIT,
+) {
+  const ledger = await readLedger(ticketLedgerPath(baseDir))
+  return workSessionItems(ledger, textOf(installationId), textOf(channelId), limit)
+}
+
+/** Read one ticket for direct Timer -> work-session dispatch. */
+export async function readTicket(baseDir, installationId, ticketId) {
+  const ledger = await readLedger(ticketLedgerPath(baseDir))
+  return ledger.tickets.find((ticket) =>
+    textOf(ticket.installationId) === textOf(installationId)
+    && textOf(ticket.ticketId) === textOf(ticketId)) ?? null
+}
+
+/** Adopt a Timer/direct event into an existing work-session ticket. */
+export async function adoptWorkSessionEvents(
+  baseDir,
+  installationId,
+  ticketId,
+  sourceEventIds,
+  now = new Date().toISOString(),
+) {
+  const ids = (Array.isArray(sourceEventIds) ? sourceEventIds : [])
+    .map((id) => textOf(id))
+    .filter(Boolean)
+  if (!ids.length) return false
+  let found = false
+  await withLedger(ticketLedgerPath(baseDir), (ledger) => {
+    const ticket = ledger.tickets.find((item) =>
+      textOf(item.installationId) === textOf(installationId)
+      && textOf(item.ticketId) === textOf(ticketId))
+    if (!ticket) return
+    found = true
+    const existing = Array.isArray(ticket.sourceEventIds)
+      ? ticket.sourceEventIds.map((id) => textOf(id)).filter(Boolean)
+      : (textOf(ticket.sourceEventId) ? [textOf(ticket.sourceEventId)] : [])
+    for (const id of ids) {
+      if (!existing.includes(id)) existing.push(id)
+    }
+    ticket.sourceEventIds = existing
+    ticket.workSessionId = textOf(ticket.ticketId)
+    ticket.updatedAt = now
+  })
+  return found
+}
+
+function channelPromptBlock(channelPrompt) {
+  const prompt = textOf(channelPrompt).slice(0, 4000)
+  if (!prompt) return []
+  return [
+    '',
+    '项目级频道提示词（项目级一份，所有频道共用；说明灵犀应关注项目和频道的哪些内容，必须遵守）：',
+    prompt,
+  ]
+}
+
+function workSessionBlock(workSessions) {
+  const items = (Array.isArray(workSessions) ? workSessions : [])
+    .filter((item) => item && typeof item === 'object')
+  if (!items.length) return []
+  return [
+    '',
+    '本频道已有工作会话（每个代表一个任务；接单时如适合继续已有任务，在 router_decide 的 accept 中传 workSessionId；否则不传，创建新工作会话）：',
+    ...items.map((item) =>
+      `- workSessionId=${textOf(item.workSessionId)}；标题=${textOf(item.title) || '（无）'}；总结=${textOf(item.summary) || '（无）'}；状态=${textOf(item.status) || 'accepted'}；最近活动=${textOf(item.updatedAt) || '（未知）'}`),
+  ]
+}
+
 function eventBlock(event, batchId) {
+  if (
+    event?.kind === 'timer'
+    || event?.kind === 'timer.triggered'
+    || event?.type === 'timer.triggered'
+    || event?.eventType === 'timer'
+  ) {
+    return [
+      `安装 ID：${textOf(event.installationId)}`,
+      `源事件 ID：${textOf(event.sourceEventId)}`,
+      `定时任务 ID：${textOf(event.timerId)}`,
+      `工作会话 ID：${textOf(event.workSessionId)}`,
+      `计划时间：${textOf(event.scheduledAt)}`,
+      `频道 ID：${textOf(event.channelId)}`,
+      `话题 ID：${textOf(event.topicId)}`,
+      '任务内容：',
+      String(event.instruction ?? event.text ?? ''),
+    ].join('\n')
+  }
   const eventType = event.eventType === 'platform' ? 'platform' : 'channel'
   const sender = recordOf(event.sender)
   return [
@@ -166,19 +308,21 @@ function eventBlock(event, batchId) {
   ].join('\n')
 }
 
-function channelRouterPrompt(event, batchId, rules = []) {
+function channelRouterPrompt(event, batchId, rules = [], options = {}) {
   const lines = [
     '【灵犀 · 频道级 router 任务】',
     eventBlock(event, batchId),
     '',
     '这是项目助手从项目级 router 或 CCE 直接投递来的频道事件。请只处理这一条：',
     '- 调用 router_decide 提交结论；本会话是频道级 router，不能 delegate。',
-    '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。',
+    '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。如适合继续本频道已有的某个工作会话，在 accept 中传 workSessionId；否则不传，创建新工作会话。',
     '- 只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
     '- 如果消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop；不要因为它是聊天、问答、解释、建议或请求就接单。',
     '- 如果不该接单：kind="ignore" 或 kind="stop"。',
     '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
   ]
+  lines.push(...channelPromptBlock(options.channelPrompt))
+  lines.push(...workSessionBlock(options.workSessions))
   if (rules.length > 0) {
     lines.push(
       '',
@@ -189,11 +333,11 @@ function channelRouterPrompt(event, batchId, rules = []) {
   return lines.join('\n')
 }
 
-export function channelRouterPromptBatch(events, batchId, rules = []) {
+export function channelRouterPromptBatch(events, batchId, rules = [], options = {}) {
   if (!Array.isArray(events) || events.length === 0) {
     throw new Error('频道级 router 批次至少需要一条事件')
   }
-  if (events.length === 1) return channelRouterPrompt(events[0], batchId, rules)
+  if (events.length === 1) return channelRouterPrompt(events[0], batchId, rules, options)
   const blocks = events.map((event) => eventBlock(event, batchId)).join('\n\n---\n\n')
   const lines = [
     '【灵犀 · 频道级 router 批量任务】',
@@ -204,11 +348,13 @@ export function channelRouterPromptBatch(events, batchId, rules = []) {
     '处理要求：',
     '- 本会话是频道级 router，只能 accept / attach / stop / ignore，不能 delegate。',
     '- 必须为每条事件各调用一次 router_decide，并显式传入该事件的 sourceEventId；不能只处理第一条。',
-    '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。',
+    '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。如适合继续本频道已有的某个工作会话，在 accept 中传 workSessionId；否则不传，创建新工作会话。',
     '- 只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
     '- 如果某条消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，对该条必须 ignore 或 stop；不要因为它是聊天、问答、解释、建议或请求就接单。',
     '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
   ]
+  lines.push(...channelPromptBlock(options.channelPrompt))
+  lines.push(...workSessionBlock(options.workSessions))
   if (rules.length > 0) {
     lines.push(
       '',
@@ -219,28 +365,59 @@ export function channelRouterPromptBatch(events, batchId, rules = []) {
   return lines.join('\n')
 }
 
-function workerPrompt(event, ticket, batchId) {
+function workerPrompt(event, ticket, batchId, channelPrompt = '', options = {}) {
   const lines = [
     '【灵犀 · Worker 工单】',
     `工单：${ticket.ticketId}`,
+    `工作会话：${ticket.workSessionId || ticket.ticketId}`,
     `标题：${ticket.title}`,
     `授权范围：${ticket.scope}`,
     `回执：${ticket.acknowledgement ?? '（无）'}`,
     '',
     eventBlock(event, batchId),
     '',
+    ...(options.continuation === true
+      ? ['这是同一工作会话的后续事件；沿用已有上下文，不要新建工单。']
+      : []),
+    ...channelPromptBlock(channelPrompt),
+    '',
     '请完成这张工单：',
     '1. 用 worker_report 记录状态（例如 progress）。',
-    '2. 用 reply 发送最终回复；sourceEventId 用本工单事件，message 是发给提问者的正文。',
+    '2. 用 reply 发送最终回复；sourceEventId 用本次事件，message 是发给提问者的正文。',
     '3. 只有这张工单确实需要码道 CodeArts 或果办 OfficeAce 执行具体工作时，才用 worker_reply_draft 以触发者本人名义写一条待本人确认的草稿；正文要回应上面的消息，简洁中文，不超过 100 词。只是聊天、解释、问答、给建议等不需要执行方干活的，不要写草稿，直接回复已经足够。',
     '4. 只有平台直接点名灵犀，或消息正文明确点名“灵犀”或“项目助手”时，才用 reply 回复。若发现原消息 @ 的是其他人、正文没有点名灵犀或项目助手，不要调用 reply，用 worker_report(state="dropped", summary="消息未发给灵犀") 结束。',
-    '5. 用 worker_report(state="ready", summary=...) 报告完成。',
+    '5. 用 worker_report(state="ready", summary=...) 报告完成；worker_report 的 summary 要说明这个工作会话负责什么任务，供频道 Router 下次选择已有工作会话。',
   ]
   if (event.eventType === 'platform') {
     lines.push('这次是 @ 类事件：如确实需要执行方干活，草稿正文要 @ 执行方——代码需求 @码道 CodeArts，办公需求 @果办 OfficeAce；否则不要补草稿。')
   }
   lines.push('最终回复由本 Worker 用 reply 发送；草稿仍由本人在 CoLink 确认，不能用草稿代替直接回复。')
   return lines.join('\n')
+}
+
+/**
+ * Prompt for a Timer wake-up delivered straight to an existing work session.
+ * A Timer event is a new source event for the same ticket, so Worker reports
+ * and replies still use the ticket context and the Timer event's target file.
+ */
+export function timerWorkerPrompt(events, ticket, batchId, channelPrompt = '') {
+  const list = (Array.isArray(events) ? events : []).filter((event) =>
+    event && typeof event === 'object')
+  const blocks = list.map((event) => eventBlock(event, batchId)).join('\n\n---\n\n')
+  return [
+    '【灵犀 · 工作会话定时唤醒】',
+    `工作会话：${ticket.workSessionId || ticket.ticketId}`,
+    `标题：${ticket.title}`,
+    `授权范围：${ticket.scope}`,
+    '',
+    blocks,
+    ...channelPromptBlock(channelPrompt),
+    '',
+    '这是定时任务触发的唤醒，不是用户的新消息。请逐条处理上面的每个定时事件，继续这个工作会话：',
+    '1. 用 worker_report 更新工作会话总结（例如 progress / ready）；summary 要说明这个工作会话负责什么任务。',
+    '2. 某个定时事件需要给用户可见回复时，用 reply，sourceEventId 用该事件块的 sourceEventId；不需要时不要发消息。',
+    '3. 这是已有工作会话，不要创建新工单。',
+  ].join('\n')
 }
 
 function eventFor(batch, context, args = {}) {
@@ -365,6 +542,9 @@ export class ProjectTicketEngine {
   }
 
   async #routerDecide(args, context) {
+    if (textOf(context.internalTurnId)) {
+      throw new Error('内部 agent-message 回合只能使用 router_reply，不能调用 router_decide')
+    }
     const kind = textOf(args.kind)
     if (!['accept', 'attach', 'stop', 'ignore', 'delegate'].includes(kind)) {
       throw new Error('kind 只能是 accept / attach / stop / ignore / delegate')
@@ -393,15 +573,14 @@ export class ProjectTicketEngine {
 
     await withLedger(this.#ledgerPath, (ledger) => {
       if (kind === 'accept') {
-        const existing = ledger.tickets.find((ticket) =>
-          textOf(ticket.installationId) === installationId
-          && textOf(ticket.sourceEventId) === sourceEventId)
+        const existing = ticketForSourceEvent(ledger, installationId, sourceEventId)
         if (existing) {
           result = {
             ok: true,
             decision: 'accept',
             duplicate: true,
             ticketId: existing.ticketId,
+            workSessionId: existing.ticketId,
             ticket: existing,
           }
           return
@@ -410,23 +589,57 @@ export class ProjectTicketEngine {
         const scope = requireText(args.scope, 'accept 必须带 scope')
         const acknowledgement = textOf(args.acknowledgement) || null
         const sender = recordOf(event.sender)
-        const ticket = {
-          ticketId: `ticket:${randomUUID()}`,
-          installationId,
-          sourceEventId,
-          batchId,
-          channelId: textOf(event.channelId) || textOf(context.channelId),
-          topicId: textOf(event.topicId) || textOf(context.topicId) || null,
-          senderId: textOf(sender.userId) || textOf(context.senderId) || null,
-          senderIsBot: event.senderIsBot === true || context.senderIsBot === true,
-          title,
-          scope,
-          acknowledgement,
-          status: 'accepted',
-          createdAt: now,
-          updatedAt: now,
+        const requestedWorkSessionId = textOf(args.workSessionId)
+        const eventChannelId = textOf(event.channelId) || textOf(context.channelId)
+        let ticket
+        if (requestedWorkSessionId) {
+          ticket = ledger.tickets.find((item) =>
+            textOf(item.installationId) === installationId
+            && textOf(item.ticketId) === requestedWorkSessionId)
+          if (!ticket) {
+            throw new Error(`workSessionId 不存在：${requestedWorkSessionId}`)
+          }
+          const ticketChannelId = textOf(ticket.channelId)
+          if (ticketChannelId && eventChannelId && ticketChannelId !== eventChannelId) {
+            throw new Error('workSessionId 不属于当前频道')
+          }
+          const sourceIds = ticketSourceIdsOf(ticket)
+          if (!sourceIds.includes(sourceEventId)) sourceIds.push(sourceEventId)
+          ticket.sourceEventIds = sourceIds
+          ticket.workSessionId = ticket.ticketId
+          ticket.title = title
+          ticket.scope = scope
+          ticket.acknowledgement = acknowledgement
+          ticket.status = 'accepted'
+          ticket.updatedAt = now
+          if (!textOf(ticket.summary)) ticket.summary = title
+          if (!textOf(ticket.channelId) && eventChannelId) ticket.channelId = eventChannelId
+          if (!textOf(ticket.topicId)) {
+            ticket.topicId = textOf(event.topicId) || textOf(context.topicId) || null
+          }
+        } else {
+          ticket = {
+            ticketId: `ticket:${randomUUID()}`,
+            installationId,
+            sourceEventId,
+            sourceEventIds: [sourceEventId],
+            workSessionId: null,
+            batchId,
+            channelId: eventChannelId,
+            topicId: textOf(event.topicId) || textOf(context.topicId) || null,
+            senderId: textOf(sender.userId) || textOf(context.senderId) || null,
+            senderIsBot: event.senderIsBot === true || context.senderIsBot === true,
+            title,
+            summary: title,
+            scope,
+            acknowledgement,
+            status: 'accepted',
+            createdAt: now,
+            updatedAt: now,
+          }
+          ticket.workSessionId = ticket.ticketId
+          ledger.tickets.push(ticket)
         }
-        ledger.tickets.push(ticket)
         ledger.decisions.push({
           id: `decision:${randomUUID()}`,
           installationId,
@@ -435,6 +648,7 @@ export class ProjectTicketEngine {
           route,
           kind,
           ticketId: ticket.ticketId,
+          workSessionId: ticket.ticketId,
           args: { ...args },
           createdAt: now,
         })
@@ -443,11 +657,14 @@ export class ProjectTicketEngine {
           decision: 'accept',
           duplicate: false,
           ticketId: ticket.ticketId,
+          workSessionId: ticket.ticketId,
           ticket,
           next: {
             role: 'worker',
             sessionKey: `worker:${ticket.ticketId}`,
-            prompt: workerPrompt(event, ticket, batchId),
+            prompt: workerPrompt(event, ticket, batchId, batch.channelPrompt, {
+              continuation: Boolean(requestedWorkSessionId),
+            }),
             installationId,
             timeoutMs: NEXT_TIMEOUT_MS,
             context: {
@@ -455,15 +672,20 @@ export class ProjectTicketEngine {
               installationId,
               sourceEventId,
               batchId,
-              channelId: ticket.channelId,
-              topicId: ticket.topicId,
-              senderId: ticket.senderId,
-              senderIsBot: ticket.senderIsBot,
+              channelId: eventChannelId || ticket.channelId,
+              topicId: textOf(event.topicId) || textOf(context.topicId) || ticket.topicId || null,
+              senderId: textOf(sender.userId) || textOf(context.senderId) || ticket.senderId || null,
+              senderIsBot: event.senderIsBot === true
+                || context.senderIsBot === true
+                || ticket.senderIsBot === true,
               senderName: textOf(sender.name) || textOf(context.senderName),
               ticketId: ticket.ticketId,
+              workSessionId: ticket.ticketId,
               title: ticket.title,
               scope: ticket.scope,
               acknowledgement: ticket.acknowledgement,
+              channelPrompt: textOf(batch.channelPrompt),
+              continuation: Boolean(requestedWorkSessionId),
             },
           },
         }
@@ -493,6 +715,7 @@ export class ProjectTicketEngine {
           createdAt: now,
         })
         const rules = Array.isArray(batch.routerInstructions) ? batch.routerInstructions : []
+        const workSessions = workSessionItems(ledger, installationId, channelId)
         const sender = recordOf(event.sender)
         result = {
           ok: true,
@@ -502,7 +725,10 @@ export class ProjectTicketEngine {
           next: {
             role: 'router',
             sessionKey: `channel-router:${channelId}`,
-            prompt: channelRouterPrompt(event, batchId, rules),
+            prompt: channelRouterPrompt(event, batchId, rules, {
+              channelPrompt: batch.channelPrompt,
+              workSessions,
+            }),
             installationId,
             timeoutMs: NEXT_TIMEOUT_MS,
             context: {
@@ -516,6 +742,7 @@ export class ProjectTicketEngine {
               senderIsBot: event.senderIsBot === true,
               senderName: textOf(sender.name),
               channelName: textOf(args.channelName) || null,
+              channelPrompt: textOf(batch.channelPrompt),
             },
           },
         }
@@ -550,6 +777,9 @@ export class ProjectTicketEngine {
   }
 
   async #routerUnfinished(args, context) {
+    if (textOf(context.internalTurnId)) {
+      throw new Error('内部 agent-message 回合只能使用 router_reply，不能调用 router_unfinished')
+    }
     const reason = requireText(args.reason, 'reason 不能为空')
     const batch = await this.#batch()
     const event = eventFor(batch, context, args)
@@ -581,7 +811,10 @@ export class ProjectTicketEngine {
 
     await withLedger(this.#ledgerPath, (ledger) => {
       const ticket = this.#ticketFor(ledger, context, installationId, ticketId, batch, now)
-      sourceEventId = ticket.sourceEventId
+      sourceEventId = textOf(context.sourceEventId) || ticket.sourceEventId
+      ticket.summary = summary
+      ticket.updatedAt = now
+      ticket.workSessionId = ticket.ticketId
       report = {
         reportId: `report:${randomUUID()}`,
         installationId,
@@ -595,7 +828,6 @@ export class ProjectTicketEngine {
       const nextStatus = TERMINAL_TICKET_STATES[state]
       if (nextStatus) {
         ticket.status = nextStatus
-        ticket.updatedAt = now
         finished = true
       }
     })
@@ -617,13 +849,14 @@ export class ProjectTicketEngine {
 
     await withLedger(this.#ledgerPath, (ledger) => {
       const ticket = this.#ticketFor(ledger, context, installationId, ticketId, batch, now)
-      sourceEventId = ticket.sourceEventId
+      sourceEventId = textOf(context.sourceEventId) || ticket.sourceEventId
       ticket.status = 'handback'
       ticket.updatedAt = now
+      ticket.workSessionId = ticket.ticketId
       ledger.handbacks.push({
         ticketId: ticket.ticketId,
         installationId,
-        sourceEventId: ticket.sourceEventId,
+        sourceEventId,
         at: now,
       })
     })
@@ -650,12 +883,15 @@ export class ProjectTicketEngine {
           ticketId,
           installationId,
           sourceEventId,
+          sourceEventIds: [sourceEventId],
+          workSessionId: ticketId,
           batchId: textOf(context.batchId) || textOf(batch?.batchId) || null,
           channelId,
           topicId: textOf(context.topicId) || null,
           senderId: textOf(context.senderId) || null,
           senderIsBot: context.senderIsBot === true,
           title,
+          summary: title,
           scope,
           acknowledgement: textOf(context.acknowledgement) || null,
           status: 'accepted',
@@ -668,7 +904,7 @@ export class ProjectTicketEngine {
       }
     }
     const contextSourceEventId = textOf(context.sourceEventId)
-    if (contextSourceEventId && contextSourceEventId !== ticket.sourceEventId) {
+    if (contextSourceEventId && !ticketSourceIdsOf(ticket).includes(contextSourceEventId)) {
       throw new Error('context.sourceEventId 与工单不一致')
     }
     return ticket

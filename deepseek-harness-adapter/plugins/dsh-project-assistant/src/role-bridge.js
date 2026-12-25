@@ -13,6 +13,8 @@ import { CceBridge } from './bridge.js'
 import { readCurrentBatch } from './current-batch.js'
 import { ProjectTicketEngine, TICKET_LIFECYCLE_TOOLS } from './ticket-engine.js'
 
+export const INTERNAL_MESSAGE_TOOLS = Object.freeze(new Set(['agent_message', 'router_reply']))
+
 async function aaInstanceIdFor(v2Config, baseDir) {
   if (v2Config.aaInstanceId) return v2Config.aaInstanceId
   try {
@@ -28,9 +30,10 @@ async function aaInstanceIdFor(v2Config, baseDir) {
  *   v2Config: { enabled: boolean, appServiceUrl?: string, aaApiKey?: string, aaInstanceId?: string | null, requestTimeoutMs?: number },
  *   legacyBridge: { call: Function },
  *   baseDir: string,
+ *   internalMessages?: { enqueueWorker: Function, enqueueRouterReply: Function },
  * }} options
  */
-export function createProjectRoleBridge({ v2Config, legacyBridge, baseDir }) {
+export function createProjectRoleBridge({ v2Config, legacyBridge, baseDir, internalMessages }) {
   if (!v2Config?.enabled) return legacyBridge
   const tickets = new ProjectTicketEngine({ baseDir, config: v2Config })
 
@@ -48,6 +51,15 @@ export function createProjectRoleBridge({ v2Config, legacyBridge, baseDir }) {
 
   return {
     async call(tool, args, context, signal) {
+      if (INTERNAL_MESSAGE_TOOLS.has(tool)) {
+        if (!internalMessages) {
+          throw new Error(`内部消息服务未启用，不能调用 ${tool}`)
+        }
+        if (tool === 'agent_message') {
+          return internalMessages.enqueueWorker({ args, context })
+        }
+        return internalMessages.enqueueRouterReply({ args, context })
+      }
       if (TICKET_LIFECYCLE_TOOLS.has(tool)) {
         return tickets.call(tool, args, context)
       }

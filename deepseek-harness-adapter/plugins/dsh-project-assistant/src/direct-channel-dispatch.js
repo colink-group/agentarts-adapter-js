@@ -2,10 +2,10 @@
  * Direct CCE -> channel-router admission inside the DSH process.
  *
  * The ACP machine ingress can start DSH without creating a platform-root
- * project Router turn, then call this loopback endpoint. Only a batch whose
- * target is channel_router is accepted. The channel Router is an internal
- * ProjectSessions session, so the platform root project Router is never
- * invoked for these batches.
+ * project Router turn, then call this loopback endpoint. A batch whose target
+ * is channel_router starts an internal channel Router; a batch whose target is
+ * work_session starts the existing Worker (used by Timer). The platform root
+ * project Router is never invoked for these batches.
  *
  * The discovery file contains a random loopback token and lives under the
  * scope workspace. It is removed when the plugin is disposed.
@@ -17,7 +17,13 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
-import { channelRouterPromptBatch } from './ticket-engine.js'
+import {
+  adoptWorkSessionEvents,
+  channelRouterPromptBatch,
+  readTicket,
+  readWorkSessions,
+  timerWorkerPrompt,
+} from './ticket-engine.js'
 import { readV2Config, V2_STATE_DIR } from './v2-config.js'
 
 export const DIRECT_DISPATCH_DISCOVERY = 'direct-channel.json'
@@ -41,7 +47,7 @@ function records(value) {
     : []
 }
 
-function parseRequest(value) {
+function parseBaseRequest(value) {
   const body = recordOf(value)
   const batchId = textOf(body.batchId)
   const installationId = textOf(body.installationId)
@@ -51,11 +57,6 @@ function parseRequest(value) {
     throw new Error('batchId、installationId、aaInstanceId、sessionId 必填')
   }
   const target = recordOf(body.target)
-  const targetKey = recordOf(target.key)
-  const channelId = textOf(targetKey.channelId)
-  if (target.role !== 'channel_router' || !channelId) {
-    throw new Error('direct dispatch 只接受 target.role=channel_router，且 target.key.channelId 必填')
-  }
   const events = records(body.events)
   if (events.length === 0 || events.length > MAX_EVENTS) {
     throw new Error(`events 必须是 1–${MAX_EVENTS} 条`)
@@ -91,10 +92,37 @@ function parseRequest(value) {
     installationId,
     aaInstanceId,
     sessionId,
-    target: { role: 'channel_router', key: targetKey },
+    target,
     events,
     routerInstructions,
     mcpServers,
+    channelPrompt: textOf(body.channelPrompt).slice(0, 4000),
+  }
+}
+
+function parseRequest(value) {
+  const parsed = parseBaseRequest(value)
+  const targetKey = recordOf(parsed.target.key)
+  const channelId = textOf(targetKey.channelId)
+  if (parsed.target.role !== 'channel_router' || !channelId) {
+    throw new Error('direct channel dispatch 只接受 target.role=channel_router，且 target.key.channelId 必填')
+  }
+  return {
+    ...parsed,
+    target: { role: 'channel_router', key: targetKey },
+  }
+}
+
+function parseWorkSessionRequest(value) {
+  const parsed = parseBaseRequest(value)
+  const targetKey = recordOf(parsed.target.key)
+  const workSessionId = textOf(targetKey.workSessionId)
+  if (parsed.target.role !== 'work_session' || !workSessionId) {
+    throw new Error('direct work-session dispatch 只接受 target.role=work_session，且 target.key.workSessionId 必填')
+  }
+  return {
+    ...parsed,
+    target: { role: 'work_session', key: { ...targetKey, workSessionId } },
   }
 }
 
@@ -139,6 +167,7 @@ async function writeBatchContext(baseDir, request) {
     sourceEventIds: request.events.map((event) => event.sourceEventId),
     events: request.events,
     routerInstructions: request.routerInstructions,
+    channelPrompt: request.channelPrompt,
     // Only the MCP identity is stored; auth is rebuilt from the v2 config by
     // the Worker setup path.
     mcpServers: request.mcpServers,
@@ -182,6 +211,7 @@ async function loadJournal(path) {
         installationId: textOf(item.installationId),
         sessionId: textOf(item.sessionId),
         channelId: textOf(item.channelId),
+        workSessionId: textOf(item.workSessionId),
         startedAt: textOf(item.startedAt),
       }))
       .filter((item) => item.batchId)
@@ -231,7 +261,8 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
       send(response, 200, { ok: true, busy: active || admitting, pid: process.pid })
       return
     }
-    if (request.method !== 'POST' || request.url !== '/dispatch-channel') {
+    const isWorkSession = request.url === '/dispatch-work-session'
+    if (request.method !== 'POST' || (request.url !== '/dispatch-channel' && !isWorkSession)) {
       send(response, 404, { ok: false, code: 'NOT_FOUND' })
       return
     }
@@ -241,7 +272,8 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
     }
     let dispatch
     try {
-      dispatch = parseRequest(await readBody(request))
+      const body = await readBody(request)
+      dispatch = isWorkSession ? parseWorkSessionRequest(body) : parseRequest(body)
     } catch (error) {
       send(response, 400, {
         ok: false,
@@ -266,8 +298,8 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
     if (active || admitting) {
       send(response, 409, {
         ok: false,
-        code: 'CHANNEL_ROUTER_BUSY',
-        message: 'another direct channel batch is still running',
+        code: isWorkSession ? 'WORK_SESSION_BUSY' : 'CHANNEL_ROUTER_BUSY',
+        message: 'another direct batch is still running',
       })
       return
     }
@@ -282,13 +314,80 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
         })
         return
       }
-      const channelId = dispatch.target.key.channelId
-      const prompt = channelRouterPromptBatch(
-        dispatch.events,
-        dispatch.batchId,
-        dispatch.routerInstructions,
-      )
-      const result = await sessions.start({
+      let channelId = textOf(dispatch.target.key.channelId)
+      const workSessionId = textOf(dispatch.target.key.workSessionId)
+      let ticket = null
+      let prompt
+      if (isWorkSession) {
+        ticket = await readTicket(baseDir, dispatch.installationId, workSessionId)
+        if (!ticket) {
+          send(response, 404, {
+            ok: false,
+            code: 'WORK_SESSION_NOT_FOUND',
+            message: `工作会话不存在：${workSessionId}`,
+          })
+          return
+        }
+        const adopted = await adoptWorkSessionEvents(
+          baseDir,
+          dispatch.installationId,
+          workSessionId,
+          dispatch.events.map((event) => event.sourceEventId),
+        )
+        if (!adopted) {
+          send(response, 404, {
+            ok: false,
+            code: 'WORK_SESSION_NOT_FOUND',
+            message: `工作会话不存在：${workSessionId}`,
+          })
+          return
+        }
+        channelId = textOf(ticket.channelId) || channelId
+        prompt = timerWorkerPrompt(
+          dispatch.events,
+          ticket,
+          dispatch.batchId,
+          dispatch.channelPrompt,
+        )
+      } else {
+        const workSessions = await readWorkSessions(
+          baseDir,
+          dispatch.installationId,
+          channelId,
+        )
+        prompt = channelRouterPromptBatch(
+          dispatch.events,
+          dispatch.batchId,
+          dispatch.routerInstructions,
+          { channelPrompt: dispatch.channelPrompt, workSessions },
+        )
+      }
+      const result = await sessions.start(isWorkSession ? {
+        role: 'worker',
+        sessionKey: `worker:${workSessionId}`,
+        prompt,
+        installationId: dispatch.installationId,
+        context: {
+          route: 'channel',
+          installationId: dispatch.installationId,
+          batchId: dispatch.batchId,
+          channelId,
+          topicId: textOf(dispatch.events[0].topicId) || textOf(ticket.topicId) || null,
+          sourceEventId: dispatch.events[0].sourceEventId,
+          senderId: ticket.senderId,
+          senderIsBot: ticket.senderIsBot === true,
+          senderName: '',
+          ticketId: workSessionId,
+          workSessionId,
+          title: ticket.title,
+          scope: ticket.scope,
+          acknowledgement: ticket.acknowledgement,
+          channelPrompt: dispatch.channelPrompt,
+        },
+        entrySessionId: dispatch.sessionId,
+        timeoutMs: DISPATCH_TIMEOUT_MS,
+        beforeStart: () => writeBatchContext(baseDir, dispatch),
+      } : {
         role: 'router',
         sessionKey: `channel-router:${channelId}`,
         prompt,
@@ -298,6 +397,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           installationId: dispatch.installationId,
           batchId: dispatch.batchId,
           channelId,
+          channelPrompt: dispatch.channelPrompt,
           ...(dispatch.events.length === 1
             ? { sourceEventId: dispatch.events[0].sourceEventId }
             : {}),
@@ -309,8 +409,10 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
       if (!result?.ok) {
         send(response, result?.busy ? 409 : 503, {
           ok: false,
-          code: result?.busy ? 'CHANNEL_ROUTER_BUSY' : 'DIRECT_DISPATCH_FAILED',
-          message: result?.error || 'channel Router could not start',
+          code: result?.busy
+            ? (isWorkSession ? 'WORK_SESSION_BUSY' : 'CHANNEL_ROUTER_BUSY')
+            : 'DIRECT_DISPATCH_FAILED',
+          message: result?.error || 'direct session could not start',
         })
         return
       }
@@ -331,6 +433,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
         installationId: dispatch.installationId,
         sessionId: dispatch.sessionId,
         channelId,
+        ...(isWorkSession ? { workSessionId } : {}),
         startedAt: new Date().toISOString(),
       })
       if (started.length > JOURNAL_LIMIT) started = started.slice(-JOURNAL_LIMIT)
@@ -339,7 +442,11 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
       } catch (error) {
         log.warn?.(`direct dispatch journal write failed: ${error?.message ?? error}`)
       }
-      log.info?.(`direct channel batch ${dispatch.batchId} started on ${channelId}`)
+      log.info?.(
+        isWorkSession
+          ? `direct work-session batch ${dispatch.batchId} started for ${workSessionId}`
+          : `direct channel batch ${dispatch.batchId} started on ${channelId}`,
+      )
       send(response, 200, {
         ok: true,
         started: true,
@@ -347,7 +454,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
         sessionId: result.sessionId,
       })
     } catch (error) {
-      log.warn?.(`direct channel dispatch failed: ${error?.message ?? error}`)
+      log.warn?.(`direct dispatch failed: ${error?.message ?? error}`)
       send(response, 503, {
         ok: false,
         code: 'DIRECT_DISPATCH_FAILED',

@@ -13,8 +13,14 @@
 export const ENTRY_TOOL_NAME = 'project_assistant_dispatch'
 
 export const ROLE_TOOL_NAMES = Object.freeze({
-  router: Object.freeze(['router_decide', 'router_unfinished']),
-  worker: Object.freeze(['worker_report', 'worker_reply_draft', 'worker_remember', 'worker_handback']),
+  router: Object.freeze(['router_decide', 'router_unfinished', 'router_reply']),
+  worker: Object.freeze([
+    'worker_report',
+    'worker_reply_draft',
+    'worker_remember',
+    'worker_handback',
+    'agent_message',
+  ]),
 })
 
 export const REPORT_STATES = Object.freeze([
@@ -115,7 +121,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
     jsonTool({
       name: 'router_decide',
       description:
-        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才接受或 delegate；明确点名灵犀的聊天/问答/解释/给建议也要交给 Worker 直接回复，不能以“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。消息 @ 的是其他人、正文没有点名灵犀或项目助手，或没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不能接单或回复。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
+        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement；可带 workSessionId 继续已有工作会话）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才接受或 delegate；明确点名灵犀的聊天/问答/解释/给建议也要交给 Worker 直接回复，不能以“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。消息 @ 的是其他人、正文没有点名灵犀或项目助手，或没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不能接单或回复。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
       parameters: {
         type: 'object',
         properties: {
@@ -126,6 +132,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
           channelId: { type: 'string', description: 'delegate 时必填：交给哪个频道级 router' },
           channelName: { type: 'string', description: '频道展示名（可选）' },
           ticketId: { type: 'string', description: 'attach / stop 时指向那张工单' },
+          workSessionId: { type: 'string', description: 'accept 时可选：要继续的已有工作会话 ID（即 ticketId）；不传则创建新工作会话' },
           sourceEventId: { type: 'string', description: '多事件批次必须逐条传入对应事件的 sourceEventId；单事件或 Worker 上下文可由插件注入' },
           rules: { type: 'array', items: { type: 'string' }, description: '命中的规则名' },
           note: { type: 'string', description: '给人看的路由理由（≤30 词）' },
@@ -139,6 +146,9 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
           throw new Error('kind 只能是 accept / attach / stop / ignore / delegate')
         }
         const binding = recordOf(getContext())
+        if (textOf(binding.internalTurnId)) {
+          throw new Error('内部 agent-message 回合只能使用 router_reply，不能调用 router_decide')
+        }
         const route = textOf(binding.route)
         if (kind === 'accept' && route === 'project') {
           throw new Error('项目级 router 不能 accept：必须 delegate 给频道级 router')
@@ -150,6 +160,9 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
         if (kind === 'accept') {
           requireText(value.title, 'title', 'accept 必须带 title')
           requireText(value.scope, 'scope', 'accept 必须带 scope（这次授权干到哪儿为止）')
+        }
+        if (textOf(value.workSessionId) && kind !== 'accept') {
+          throw new Error('workSessionId 只能用于 accept')
         }
         return call('router_decide', value, exec)
       },
@@ -167,8 +180,36 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
       },
       run: (args, exec) => {
         const value = recordOf(args)
+        if (textOf(recordOf(getContext()).internalTurnId)) {
+          throw new Error('内部 agent-message 回合只能使用 router_reply，不能调用 router_unfinished')
+        }
         requireText(value.reason, 'reason', 'reason 不能为空')
         return call('router_unfinished', value, exec)
+      },
+    }),
+    jsonTool({
+      name: 'router_reply',
+      description:
+        '频道 Router 处理工作会话 agent-message 的内部回复工具。回复发送方并默认通知同频道其他活动工作会话；只投递内部消息，不会对 CoLink 用户发言。只在内部 agent-message 回合使用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: '给工作会话的内部回复正文' },
+          notifyOthers: { type: 'boolean', description: '是否同时通知同频道其他活动工作会话；默认 true' },
+        },
+        required: ['message'],
+      },
+      run: (args, exec) => {
+        const value = recordOf(args)
+        const binding = recordOf(getContext())
+        if (!textOf(binding.internalTurnId)) {
+          throw new Error('router_reply 只在处理工作会话 agent-message 的内部回合可用')
+        }
+        requireText(value.message, 'message', 'message 不能为空')
+        if (value.notifyOthers !== undefined && typeof value.notifyOthers !== 'boolean') {
+          throw new Error('notifyOthers 必须是 boolean')
+        }
+        return call('router_reply', value, exec)
       },
     }),
     jsonTool({
@@ -249,6 +290,25 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
         return call('worker_handback', value, exec)
       },
     }),
+    jsonTool({
+      name: 'agent_message',
+      description:
+        '工作会话向所属频道 Router 提交内部 agent-message。用于需要路由会话回复并通知其他工作会话的协调；不会对 CoLink 用户发消息，也不要把用户可见回复放这里。',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: '给路由会话的内部消息正文' },
+        },
+        required: ['message'],
+      },
+      run: (args, exec) => {
+        const value = recordOf(args)
+        const binding = recordOf(getContext())
+        requireTicket(binding, 'agent_message')
+        requireText(value.message, 'message', 'message 不能为空')
+        return call('agent_message', value, exec)
+      },
+    }),
   ]
 }
 
@@ -260,6 +320,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
  *   bridge: { call: Function },
  *   getContext: () => Record<string, unknown>,
  *   record?: (entry: { tool: string, args: unknown, response: unknown }) => void,
+ *   route?: 'project' | 'channel',
  *   onNext?: (next: {
  *     role: 'router' | 'worker',
  *     sessionKey: string,
@@ -275,8 +336,10 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
  *   }) => Promise<unknown>,
  * }} options
  */
-export function createRoleTools({ role, bridge, getContext, record, onNext }) {
+export function createRoleTools({ role, bridge, getContext, record, onNext, route }) {
+  const effectiveRoute = route ?? textOf(recordOf(getContext()).route)
   const names = new Set(ROLE_TOOL_NAMES[role] ?? [])
+  if (role === 'router' && effectiveRoute !== 'channel') names.delete('router_reply')
   return roleToolsFor({ bridge, getContext, record, onNext }).filter((tool) => names.has(tool.name))
 }
 

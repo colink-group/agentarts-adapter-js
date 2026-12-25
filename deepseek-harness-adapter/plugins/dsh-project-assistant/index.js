@@ -20,6 +20,7 @@ import { CceBridge } from './src/bridge.js'
 import { resolveConfig } from './src/config.js'
 import { readCurrentBatch } from './src/current-batch.js'
 import { startDirectChannelDispatch } from './src/direct-channel-dispatch.js'
+import { InternalMessages } from './src/internal-messages.js'
 import { createLogger } from './src/log.js'
 import { registerMcpToolsForAgent } from './src/mcp-registration.js'
 import { ENTRY_GUIDANCE, V2_ROOT_ROUTER_GUIDANCE } from './src/prompts.js'
@@ -54,10 +55,10 @@ function isDuplicateToolError(error) {
  * @param {object} v2
  * @param {{ warn?: (message: string) => void }} [log]
  */
-export function registerWorkerReplyTool(agentCtx, v2, log) {
+export function registerWorkerReplyTool(agentCtx, v2, log, getContext) {
   if (!v2?.enabled) return false
   try {
-    agentCtx.tools.register(createReplyTool({ config: v2 }))
+    agentCtx.tools.register(createReplyTool({ config: v2, getContext }))
     return true
   } catch (error) {
     if (!isDuplicateToolError(error)) {
@@ -87,6 +88,13 @@ export function apply(ctx) {
     error: config.bridgeError,
   })
   const results = new Map()
+  const workspaceBaseDir = process.env.DSH_AGENT_CWD || process.cwd()
+  let sessionsRef = null
+  const internalMessages = new InternalMessages({
+    baseDir: workspaceBaseDir,
+    getSessions: () => sessionsRef,
+    log: (message) => log.warn(message),
+  })
 
   // v2 internal sessions are channel routers and workers only. They never get
   // a dispatch tool: the platform root session is the project Router, and the
@@ -98,6 +106,7 @@ export function apply(ctx) {
       v2Config: v2,
       legacyBridge: bridge,
       baseDir,
+      internalMessages,
     })
     const definitions = createRoleTools({
       role: binding.role,
@@ -105,8 +114,11 @@ export function apply(ctx) {
       getContext: () => binding,
       record: (entry) => results.set(binding.key, entry),
       onNext: dispatchNext,
+      route: binding.role === 'router'
+        ? (String(binding.sessionKey ?? '').startsWith('channel-router:') ? 'channel' : 'project')
+        : undefined,
     })
-    if (binding.role === 'worker') registerWorkerReplyTool(agentCtx, v2, log)
+    if (binding.role === 'worker') registerWorkerReplyTool(agentCtx, v2, log, () => binding)
     for (const definition of definitions) {
       try {
         agentCtx.tools.register(definition)
@@ -127,6 +139,7 @@ export function apply(ctx) {
           v2,
           batch,
           baseDir,
+          getContext: () => binding,
           log,
           signal: AbortSignal.timeout(v2.requestTimeoutMs ?? 15_000),
         })
@@ -145,6 +158,8 @@ export function apply(ctx) {
     onEvict: (key) => results.delete(key),
     log: (message) => log.warn(message),
   })
+  sessionsRef = sessions
+  internalMessages.start()
 
   const dispatchNext = (next, { binding: current, signal }) => sessions.dispatch({
     role: next.role,
@@ -201,12 +216,14 @@ export function apply(ctx) {
         v2Config: v2,
         legacyBridge: bridge,
         baseDir: process.env.DSH_AGENT_CWD || process.cwd(),
+        internalMessages,
       })
       const rootTools = createRoleTools({
         role: 'router',
         bridge: rootBridge,
         getContext: () => rootBinding,
         onNext: dispatchNext,
+        route: 'project',
       })
       for (const definition of rootTools) {
         try {

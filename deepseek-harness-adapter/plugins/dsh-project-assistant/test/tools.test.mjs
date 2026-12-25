@@ -107,6 +107,60 @@ test('drafts refuse bot triggers and ticket-scoped memories need a ticket', asyn
   )
 })
 
+test('router_reply is channel-only and only available during an internal agent-message turn', async () => {
+  const bridge = fakeBridge()
+  const project = roleTools('router', bridge, { role: 'router', route: 'project' })
+  assert.equal(project.some((tool) => tool.name === 'router_reply'), false)
+  const decide = project.find((tool) => tool.name === 'router_decide')
+  assert.equal(decide.parameters.properties.workSessionId.type, 'string')
+
+  const channel = roleTools('router', bridge, { role: 'router', route: 'channel' })
+  const reply = channel.find((tool) => tool.name === 'router_reply')
+  assert.ok(reply)
+  await assert.rejects(
+    () => reply.execute({ message: '收到' }, {}),
+    /内部回合可用/,
+  )
+  const internal = roleTools('router', bridge, {
+    role: 'router',
+    route: 'channel',
+    internalTurnId: 'agent-message:1',
+    fromWorkSessionId: 'ticket:1',
+  })
+  await internal.find((tool) => tool.name === 'router_reply').execute({
+    message: '收到',
+    notifyOthers: false,
+  }, {})
+  assert.equal(bridge.calls.at(-1).tool, 'router_reply')
+  assert.deepEqual(bridge.calls.at(-1).args, { message: '收到', notifyOthers: false })
+  await assert.rejects(
+    () => internal.find((tool) => tool.name === 'router_decide').execute({
+      kind: 'accept',
+      title: 'x',
+      scope: 'y',
+    }, {}),
+    /内部 agent-message 回合/,
+  )
+  await assert.rejects(
+    () => internal.find((tool) => tool.name === 'router_unfinished').execute({ reason: 'x' }, {}),
+    /内部 agent-message 回合/,
+  )
+})
+
+test('worker agent_message requires a ticket and forwards locally', async () => {
+  const bridge = fakeBridge()
+  const noTicket = roleTools('worker', bridge, { role: 'worker' })
+  await assert.rejects(
+    () => noTicket.find((tool) => tool.name === 'agent_message').execute({ message: '请路由' }, {}),
+    /没有工单上下文/,
+  )
+  const binding = { role: 'worker', ticketId: 'ticket:1', channelId: 'channel-1' }
+  const tools = roleTools('worker', bridge, binding)
+  await tools.find((tool) => tool.name === 'agent_message').execute({ message: '请路由' }, {})
+  assert.equal(bridge.calls.at(-1).tool, 'agent_message')
+  assert.equal(bridge.calls.at(-1).context, binding)
+})
+
 test('bridge failures propagate and are not recorded as a result', async () => {
   const recorded = []
   const bridge = {

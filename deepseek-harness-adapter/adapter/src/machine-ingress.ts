@@ -41,6 +41,7 @@ interface MachineBatch {
     target: TargetRef
     events: Array<Record<string, unknown> & { sourceEventId: string }>
     routerInstructions: Array<{ name: string; instruction: string }>
+    channelPrompt: string
     mcpServers: AcpMcpServer[]
 }
 
@@ -129,11 +130,11 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                 admitting = true
                 claimedAdmission = true
                 const requestId = `machine:${batch.batchId}`
-                if (batch.target.role === 'channel_router') {
+                if (batch.target.role === 'channel_router' || batch.target.role === 'work_session') {
                     if (managedChat.hasActiveTurn()) {
                         throw new ProtocolHttpError(409, 'TURN_ACTIVE', 'the root project Router is still active')
                     }
-                    const receipt = await runner.dispatchChannelBatch({
+                    const directRequest = {
                         batchId: batch.batchId,
                         installationId: batch.installationId,
                         aaInstanceId: batch.aaInstanceId,
@@ -141,13 +142,17 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                         target: batch.target,
                         events: batch.events,
                         routerInstructions: batch.routerInstructions,
+                        channelPrompt: batch.channelPrompt,
                         // Keep credentials out of the loopback request and the
                         // durable batch file; Worker setup rebuilds auth from v2 config.
                         mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
-                    })
+                    }
+                    const receipt = batch.target.role === 'channel_router'
+                        ? await runner.dispatchChannelBatch(directRequest)
+                        : await runner.dispatchWorkSessionBatch(directRequest)
                     if (receipt?.started !== true) {
                         throw new ChannelDispatchUnavailableError(
-                            'direct channel dispatch did not confirm the channel Router start',
+                            'direct dispatch did not confirm the internal session start',
                         )
                     }
                 } else {
@@ -182,6 +187,7 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                                 sourceEventIds: batch.events.map(event => event.sourceEventId),
                                 events: batch.events,
                                 routerInstructions: batch.routerInstructions,
+                                channelPrompt: batch.channelPrompt,
                                 // Keep credentials out of the durable batch file;
                                 // the Worker MCP bridge rebuilds auth from v2 config.
                                 mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
@@ -269,6 +275,7 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
     }
     const target = parseTarget(body.target)
     const routerInstructions = parseRouterInstructions(body.routerInstructions)
+    const channelPrompt = optionalString(body.channelPrompt)?.trim().slice(0, 4000) ?? ''
     const mcpServers = parseMcpServers(body.mcpServers)
     const events = body.events.map((entry, index) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -283,7 +290,17 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
         }
         return { ...event, sourceEventId } as Record<string, unknown> & { sourceEventId: string }
     })
-    return { batchId, installationId, aaInstanceId, sessionId, target, events, routerInstructions, mcpServers }
+    return {
+        batchId,
+        installationId,
+        aaInstanceId,
+        sessionId,
+        target,
+        events,
+        routerInstructions,
+        channelPrompt,
+        mcpServers,
+    }
 }
 
 function parseMcpServers(value: unknown): AcpMcpServer[] {
@@ -433,6 +450,7 @@ function batchQuery(batch: MachineBatch): string {
             sessionId: batch.sessionId,
             target: batch.target,
             events: batch.events,
+            channelPrompt: batch.channelPrompt,
         }, null, 2),
     ].join('\n')
 }

@@ -194,6 +194,7 @@ describe('project assistant state projection', () => {
                 ticketId: ledgerTicket, installationId, sourceEventId: secondSource,
                 batchId: 'bat_22222222-2222-4222-8222-222222222222', channelId, topicId: null,
                 senderId: 'user-1', senderIsBot: false, title: 'AA 工单', scope: '只在 AA 内处理',
+                summary: '完成', workSessionId: ledgerTicket,
                 acknowledgement: null, status: 'ready',
                 createdAt: '2026-12-21T02:00:00.000Z', updatedAt: '2026-12-21T02:00:01.000Z',
             }],
@@ -214,6 +215,7 @@ describe('project assistant state projection', () => {
         const state = await readProjectAssistantState(root, scopeId)
         expect(state.tickets).toEqual([expect.objectContaining({
             ticketId: ledgerTicket, sourceEventId: secondSource, title: 'AA 工单', status: 'ready',
+            summary: '完成', workSessionId: ledgerTicket,
         })])
         expect(state.reports).toEqual([expect.objectContaining({
             reportId: 'report:77777777-7777-4777-8777-777777777777', state: 'ready', summary: '完成',
