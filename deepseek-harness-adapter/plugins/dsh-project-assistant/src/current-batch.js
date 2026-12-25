@@ -69,6 +69,9 @@ export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || pr
     sourceEventIds: orderedIds,
     aaInstanceId: typeof raw.aaInstanceId === 'string' ? raw.aaInstanceId : null,
     installationId: typeof raw.installationId === 'string' ? raw.installationId : null,
+    channelPrompt: typeof raw.channelPrompt === 'string'
+      ? raw.channelPrompt.trim().slice(0, 4000)
+      : '',
     events,
     routerInstructions: routerInstructionsOf(raw.routerInstructions),
     mcpServers: mcpServersOf(raw.mcpServers),

@@ -22,12 +22,21 @@ function isDuplicateToolError(error) {
  *   v2: object,
  *   batch: object | null,
  *   baseDir: string,
+ *   getContext?: () => Record<string, unknown>,
  *   log?: { info?: (message: string) => void, warn?: (message: string) => void },
  *   signal?: AbortSignal,
  * }} options
  * @returns {Promise<number>} number of tools registered
  */
-export async function registerMcpToolsForAgent({ agentCtx, v2, batch, baseDir, log, signal }) {
+export async function registerMcpToolsForAgent({
+  agentCtx,
+  v2,
+  batch,
+  baseDir,
+  getContext,
+  log,
+  signal,
+}) {
   if (!v2?.enabled || !batch) return 0
   const aaInstanceId = v2.aaInstanceId ?? batch.aaInstanceId
   if (!aaInstanceId) {
@@ -47,7 +56,7 @@ export async function registerMcpToolsForAgent({ agentCtx, v2, batch, baseDir, l
   }
   let definitions
   try {
-    definitions = createMcpToolDefinitions({ tools, client, baseDir })
+    definitions = createMcpToolDefinitions({ tools, client, baseDir, getContext })
   } catch (error) {
     throw new Error(`v2 MCP tools could not be defined: ${error?.message ?? error}`)
   }

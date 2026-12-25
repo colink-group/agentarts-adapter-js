@@ -10,7 +10,7 @@
 import { readCurrentBatch } from './current-batch.js'
 import { jsonTool } from './tools.js'
 
-export function createMcpToolDefinitions({ tools, client, baseDir }) {
+export function createMcpToolDefinitions({ tools, client, baseDir, getContext }) {
   const definitions = []
   for (const tool of tools) {
     const name = typeof tool?.name === 'string' ? tool.name.trim() : ''
@@ -25,7 +25,15 @@ export function createMcpToolDefinitions({ tools, client, baseDir }) {
       run: async (args, exec) => {
         const current = await readCurrentBatch(baseDir).catch(() => null)
         const source = current?.sourceEventId
-        return client.callTool(name, args, { sourceEventId: source, signal: exec?.signal })
+        const context = getContext?.() ?? {}
+        const workSessionId = typeof context?.ticketId === 'string'
+          ? context.ticketId.trim()
+          : (typeof context?.workSessionId === 'string' ? context.workSessionId.trim() : '')
+        return client.callTool(name, args, {
+          sourceEventId: source,
+          workSessionId: workSessionId || undefined,
+          signal: exec?.signal,
+        })
       },
     }))
   }

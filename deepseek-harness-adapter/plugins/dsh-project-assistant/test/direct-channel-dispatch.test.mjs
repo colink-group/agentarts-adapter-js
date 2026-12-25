@@ -60,8 +60,8 @@ function batch(overrides = {}) {
   }
 }
 
-async function post(discovery, body, token = discovery.token) {
-  return fetch(`http://127.0.0.1:${discovery.port}/dispatch-channel`, {
+async function post(discovery, body, token = discovery.token, path = '/dispatch-channel') {
+  return fetch(`http://127.0.0.1:${discovery.port}${path}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -70,6 +70,37 @@ async function post(discovery, body, token = discovery.token) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(8000),
   })
+}
+
+function writeTicket(baseDir, overrides = {}) {
+  const ticket = {
+    ticketId: 'ticket:11111111-1111-4111-8111-111111111111',
+    installationId: 'inst-1',
+    sourceEventId: 'src_original',
+    sourceEventIds: ['src_original'],
+    workSessionId: 'ticket:11111111-1111-4111-8111-111111111111',
+    channelId: 'channel-1',
+    topicId: 'topic-1',
+    senderId: 'user-1',
+    senderIsBot: false,
+    title: '整理发布事项',
+    summary: '整理发布事项',
+    scope: '只整理发布事项',
+    acknowledgement: '收到。',
+    status: 'ready',
+    createdAt: '2026-12-26T00:00:00.000Z',
+    updatedAt: '2026-12-26T00:00:00.000Z',
+    ...overrides,
+  }
+  mkdirSync(join(baseDir, '.aa-v2', 'project-assistant'), { recursive: true })
+  writeFileSync(join(baseDir, '.aa-v2', 'project-assistant', 'tickets.json'), JSON.stringify({
+    version: 1,
+    tickets: [ticket],
+    decisions: [],
+    reports: [],
+    handbacks: [],
+  }))
+  return ticket
 }
 
 async function status(discovery, token = discovery.token) {
@@ -203,4 +234,97 @@ test('multi-event direct batches omit the single-event context and name every ev
   assert.match(call.prompt, /src_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/)
   current.finish().resolve()
   await waitIdle(discovery)
+})
+
+test('injects the project-level channelPrompt into the channel Router prompt and batch', async (t) => {
+  const current = fixture(t)
+  await current.dispatch.ready
+  const discovery = discoveryFor(current)
+  const response = await post(discovery, batch({
+    channelPrompt: '重点关注发布计划和风险。',
+  }))
+  assert.equal(response.status, 200)
+  const call = current.calls[0]
+  assert.equal(call.context.channelPrompt, '重点关注发布计划和风险。')
+  assert.match(call.prompt, /项目级频道提示词/)
+  assert.match(call.prompt, /重点关注发布计划和风险。/)
+  const currentBatch = JSON.parse(readFileSync(
+    join(current.baseDir, '.aa-v2', 'current-batch.json'),
+    'utf8',
+  ))
+  assert.equal(currentBatch.channelPrompt, '重点关注发布计划和风险。')
+  current.finish().resolve()
+  await waitIdle(discovery)
+})
+
+test('dispatches a Timer event straight to an existing work session', async (t) => {
+  const current = fixture(t)
+  await current.dispatch.ready
+  const discovery = discoveryFor(current)
+  const ticket = writeTicket(current.baseDir)
+  const timerEvent = {
+    sourceEventId: 'timer:timer-1:2026-12-26T00:00:00.000Z',
+    installationId: 'inst-1',
+    kind: 'timer.triggered',
+    timerId: 'timer-1',
+    workSessionId: ticket.ticketId,
+    title: '发布前提醒',
+    instruction: '检查发布清单',
+    scheduledAt: '2026-12-26T00:00:00.000Z',
+    channelId: 'channel-1',
+    topicId: 'topic-1',
+    text: '检查发布清单',
+  }
+  const response = await post(discovery, batch({
+    batchId: 'timer-batch-1',
+    target: { role: 'work_session', key: { workSessionId: ticket.ticketId } },
+    events: [timerEvent],
+    channelPrompt: '只处理发布事项。',
+  }), discovery.token, '/dispatch-work-session')
+  assert.equal(response.status, 200)
+  assert.equal(current.calls.length, 1)
+  const call = current.calls[0]
+  assert.equal(call.role, 'worker')
+  assert.equal(call.sessionKey, `worker:${ticket.ticketId}`)
+  assert.equal(call.context.ticketId, ticket.ticketId)
+  assert.equal(call.context.workSessionId, ticket.ticketId)
+  assert.equal(call.context.sourceEventId, timerEvent.sourceEventId)
+  assert.match(call.prompt, /工作会话定时唤醒/)
+  assert.match(call.prompt, /检查发布清单/)
+  assert.match(call.prompt, /只处理发布事项。/)
+
+  const ledger = JSON.parse(readFileSync(
+    join(current.baseDir, '.aa-v2', 'project-assistant', 'tickets.json'),
+    'utf8',
+  ))
+  assert.ok(ledger.tickets[0].sourceEventIds.includes(timerEvent.sourceEventId))
+  const currentBatch = JSON.parse(readFileSync(
+    join(current.baseDir, '.aa-v2', 'current-batch.json'),
+    'utf8',
+  ))
+  assert.equal(currentBatch.target.role, 'work_session')
+  assert.equal(currentBatch.target.key.workSessionId, ticket.ticketId)
+  assert.equal(currentBatch.channelPrompt, '只处理发布事项。')
+  const targetPath = join(
+    current.baseDir,
+    '.aa-v2',
+    'events',
+    createHash('sha256').update(timerEvent.sourceEventId).digest('hex') + '.json',
+  )
+  assert.equal(JSON.parse(readFileSync(targetPath, 'utf8')).target.role, 'work_session')
+  current.finish().resolve()
+  await waitIdle(discovery)
+})
+
+test('a direct work-session batch fails visibly when the work session is missing', async (t) => {
+  const current = fixture(t)
+  await current.dispatch.ready
+  const discovery = discoveryFor(current)
+  const response = await post(discovery, batch({
+    batchId: 'timer-batch-missing',
+    target: { role: 'work_session', key: { workSessionId: 'ticket:missing' } },
+  }), discovery.token, '/dispatch-work-session')
+  assert.equal(response.status, 404)
+  assert.equal((await response.json()).code, 'WORK_SESSION_NOT_FOUND')
+  assert.equal(current.calls.length, 0)
 })

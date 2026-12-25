@@ -6,13 +6,16 @@ import { tmpdir } from 'node:os'
 
 import {
   ProjectTicketEngine,
+  adoptWorkSessionEvents,
   channelRouterPromptBatch,
+  readWorkSessions,
+  timerWorkerPrompt,
   ticketLedgerPath,
 } from '../src/ticket-engine.js'
 
 const sourceEventId = 'src_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
-function setupBatch(overrides = {}) {
+function setupBatch(overrides = {}, batchOverrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'project-assistant-tickets-'))
   mkdirSync(join(dir, '.aa-v2'), { recursive: true })
   const event = {
@@ -36,6 +39,7 @@ function setupBatch(overrides = {}) {
     sourceEventIds: [event.sourceEventId],
     events: [event],
     routerInstructions: [{ name: '只处理发布', instruction: '非发布事项一律忽略。' }],
+    ...batchOverrides,
   }))
   return { dir, event }
 }
@@ -431,6 +435,151 @@ test('a multi-event channel batch can name each event and gets a per-event promp
     })
     assert.equal(result.ok, true)
     assert.equal(result.ticket.sourceEventId, second.sourceEventId)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('accept can continue an existing work session and exposes work-session summaries', async () => {
+  const { dir, event } = setupBatch({}, { channelPrompt: '只关注发布事项。' })
+  try {
+    const engine = engineFor(dir)
+    const first = await engine.call('router_decide', {
+      kind: 'accept',
+      title: '整理发布事项',
+      scope: '只整理发布事项',
+      acknowledgement: '收到。',
+    }, projectContext(event, { route: 'channel' }))
+    assert.equal(first.workSessionId, first.ticketId)
+    assert.match(first.next.prompt, /只关注发布事项。/)
+    assert.match(first.next.prompt, /工作会话：/)
+
+    const second = {
+      ...event,
+      sourceEventId: 'src_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      messageId: 'msg-2',
+      text: '@灵犀 继续整理发布事项',
+    }
+    writeFileSync(join(dir, '.aa-v2', 'current-batch.json'), JSON.stringify({
+      batchId: 'batch-2',
+      installationId: 'inst-1',
+      aaInstanceId: 'aa-1',
+      sourceEventIds: [second.sourceEventId],
+      events: [second],
+      channelPrompt: '只关注发布事项。',
+    }))
+    const continuation = await engine.call('router_decide', {
+      kind: 'accept',
+      title: '继续整理发布事项',
+      scope: '继续整理发布事项',
+      workSessionId: first.ticketId,
+    }, projectContext(second, {
+      route: 'channel',
+      sourceEventId: second.sourceEventId,
+      batchId: 'batch-2',
+    }))
+    assert.equal(continuation.ticketId, first.ticketId)
+    assert.equal(continuation.workSessionId, first.ticketId)
+    assert.equal(continuation.duplicate, false)
+    assert.equal(continuation.next.sessionKey, `worker:${first.ticketId}`)
+    assert.equal(continuation.next.context.sourceEventId, second.sourceEventId)
+    assert.equal(continuation.next.context.workSessionId, first.ticketId)
+    assert.match(continuation.next.prompt, /同一工作会话的后续事件/)
+
+    const progress = await engine.call('worker_report', {
+      state: 'progress',
+      summary: '正在继续整理发布事项',
+    }, continuation.next.context)
+    assert.equal(progress.ok, true)
+    const ledger = JSON.parse(readFileSync(ticketLedgerPath(dir), 'utf8'))
+    assert.ok(ledger.tickets[0].sourceEventIds.includes(second.sourceEventId))
+    assert.equal(ledger.tickets[0].summary, '正在继续整理发布事项')
+
+    const sessions = await readWorkSessions(dir, 'inst-1', 'channel-1')
+    assert.equal(sessions[0].workSessionId, first.ticketId)
+    assert.equal(sessions[0].summary, '正在继续整理发布事项')
+    const prompt = channelRouterPromptBatch([second], 'batch-2', [], {
+      channelPrompt: '只关注发布事项。',
+      workSessions: sessions,
+    })
+    assert.match(prompt, new RegExp(`workSessionId=${first.ticketId}`))
+    assert.match(prompt, /正在继续整理发布事项/)
+    assert.match(prompt, /只关注发布事项。/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Timer events are adopted into an existing work session and can drive worker reports', async () => {
+  const { dir, event } = setupBatch()
+  try {
+    const engine = engineFor(dir)
+    const accept = await engine.call('router_decide', {
+      kind: 'accept',
+      title: '整理发布事项',
+      scope: '只整理发布事项',
+    }, projectContext(event, { route: 'channel' }))
+    const timer = {
+      ...event,
+      sourceEventId: 'timer:timer-1:2026-12-26T00:00:00.000Z',
+      kind: 'timer.triggered',
+      timerId: 'timer-1',
+      workSessionId: accept.ticketId,
+      title: '发布前提醒',
+      instruction: '检查发布清单',
+      scheduledAt: '2026-12-26T00:00:00.000Z',
+      text: '检查发布清单',
+    }
+    await adoptWorkSessionEvents(dir, 'inst-1', accept.ticketId, [timer.sourceEventId])
+    writeFileSync(join(dir, '.aa-v2', 'current-batch.json'), JSON.stringify({
+      batchId: 'batch-timer',
+      installationId: 'inst-1',
+      aaInstanceId: 'aa-1',
+      sourceEventIds: [timer.sourceEventId],
+      events: [timer],
+      channelPrompt: '只关注发布事项。',
+    }))
+    const report = await engine.call('worker_report', {
+      state: 'progress',
+      summary: '定时检查中',
+    }, {
+      installationId: 'inst-1',
+      ticketId: accept.ticketId,
+      sourceEventId: timer.sourceEventId,
+      channelId: 'channel-1',
+    })
+    assert.equal(report.ok, true)
+    const ledger = JSON.parse(readFileSync(ticketLedgerPath(dir), 'utf8'))
+    assert.ok(ledger.tickets[0].sourceEventIds.includes(timer.sourceEventId))
+    assert.equal(ledger.tickets[0].summary, '定时检查中')
+
+    const prompt = timerWorkerPrompt([timer], accept.ticket, 'batch-timer', '只关注发布事项。')
+    assert.match(prompt, /工作会话定时唤醒/)
+    assert.match(prompt, /检查发布清单/)
+    assert.match(prompt, /只关注发布事项。/)
+    const sessions = await readWorkSessions(dir, 'inst-1', 'channel-1')
+    assert.equal(sessions[0].summary, '定时检查中')
+
+    await assert.rejects(
+      () => engine.call('router_decide', {
+        kind: 'accept',
+        title: '内部回合',
+        scope: '不应路由',
+      }, {
+        route: 'channel',
+        installationId: 'inst-1',
+        internalTurnId: 'agent-message:1',
+      }),
+      /内部 agent-message 回合/,
+    )
+    await assert.rejects(
+      () => engine.call('router_unfinished', { reason: '内部回合' }, {
+        route: 'channel',
+        installationId: 'inst-1',
+        internalTurnId: 'agent-message:1',
+      }),
+      /内部 agent-message 回合/,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

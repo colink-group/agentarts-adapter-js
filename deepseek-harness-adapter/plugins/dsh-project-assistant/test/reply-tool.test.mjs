@@ -81,3 +81,15 @@ test('reply refuses a sourceEventId that was not delivered to this AA', async ()
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('reply refuses to speak for an internal agent-message turn', async () => {
+  const tool = createReplyTool({
+    baseDir: '/unused',
+    config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+    getContext: () => ({ internalTurnId: 'agent-message:1' }),
+  })
+  await assert.rejects(
+    () => tool.execute({ sourceEventId: 'event-1', message: 'internal' }, {}),
+    /内部 agent-message 回合不能用 reply/,
+  )
+})

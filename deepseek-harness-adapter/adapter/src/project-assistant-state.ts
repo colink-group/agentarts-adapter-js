@@ -197,6 +197,8 @@ function ledgerTicket(value: RecordValue): DerivedTicket | null {
         senderId: textOf(value.senderId) || null,
         senderIsBot: value.senderIsBot === true,
         title: textOf(value.title),
+        summary: textOf(value.summary) || null,
+        workSessionId: textOf(value.workSessionId) || ticketId,
         scope: textOf(value.scope),
         acknowledgement: textOf(value.acknowledgement) || null,
         status: textOf(value.status) || 'accepted',

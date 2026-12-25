@@ -7,6 +7,7 @@ import { requireDeploymentWorkloadAccessToken, type HostedDshConfig } from './ac
 import {
     directChannelBusy,
     dispatchChannelBatch as sendChannelBatch,
+    dispatchWorkSessionBatch as sendWorkSessionBatch,
     type ChannelDispatchRequest,
     type ChannelDispatchReceipt,
 } from './channel-dispatch.js'
@@ -228,6 +229,23 @@ export class DshRunner implements HarnessRunner {
         await this.ensureCredentials(signal)
         await this.ensureScopeReady()
         return sendChannelBatch({
+            baseDir: this.runtime.config.acpEnv.DSH_AGENT_CWD ?? this.runtime.config.workspaceCwd,
+            request,
+            signal,
+        })
+    }
+
+    /**
+     * Timer batches are delivered straight to an existing work session instead
+     * of creating a new channel Router turn.
+     */
+    async dispatchWorkSessionBatch(
+        request: ChannelDispatchRequest,
+        signal?: AbortSignal,
+    ): Promise<ChannelDispatchReceipt> {
+        await this.ensureCredentials(signal)
+        await this.ensureScopeReady()
+        return sendWorkSessionBatch({
             baseDir: this.runtime.config.acpEnv.DSH_AGENT_CWD ?? this.runtime.config.workspaceCwd,
             request,
             signal,

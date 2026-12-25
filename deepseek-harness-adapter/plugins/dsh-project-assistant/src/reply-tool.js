@@ -43,9 +43,14 @@ async function readEventTarget(baseDir, sourceEventId) {
  * @param {{
  *   config: { appServiceUrl: string, aaApiKey: string, aaInstanceId?: string | null, requestTimeoutMs?: number },
  *   baseDir?: string,
+ *   getContext?: () => Record<string, unknown>,
  * }} options
  */
-export function createReplyTool({ config, baseDir = process.env.DSH_AGENT_CWD || process.cwd() }) {
+export function createReplyTool({
+  config,
+  baseDir = process.env.DSH_AGENT_CWD || process.cwd(),
+  getContext,
+}) {
   return jsonTool({
     name: V2_REPLY_TOOL_NAME,
     description:
@@ -60,6 +65,10 @@ export function createReplyTool({ config, baseDir = process.env.DSH_AGENT_CWD ||
     },
     run: async (args, exec) => {
       const value = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
+      const context = getContext?.() ?? {}
+      if (context && typeof context === 'object' && context.internalTurnId) {
+        throw new Error('内部 agent-message 回合不能用 reply 对 CoLink 用户发言')
+      }
       const sourceEventId = textOf(value.sourceEventId)
       if (!sourceEventId) throw new Error('sourceEventId 不能为空')
       requireText(value.message, 'message', 'message 不能为空')

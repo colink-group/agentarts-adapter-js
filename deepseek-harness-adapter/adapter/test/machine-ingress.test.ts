@@ -248,6 +248,7 @@ it('starts a channel batch directly in the channel Router without a root turn', 
     const response = await postBatch(batch({
         target: { role: 'channel_router', key: { channelId: 'channel-1' } },
         mcpServers,
+        channelPrompt: '关注发布计划。',
     }))
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
@@ -260,6 +261,7 @@ it('starts a channel batch directly in the channel Router without a root turn', 
         batchId: 'batch-1',
         target: { role: 'channel_router', key: { channelId: 'channel-1' } },
         events: [{ sourceEventId: 'source-event-1' }],
+        channelPrompt: '关注发布计划。',
     })
     expect(request?.mcpServers).toEqual([{
         name: 'colink',
@@ -274,6 +276,46 @@ it('starts a channel batch directly in the channel Router without a root turn', 
     expect(duplicate.status).toBe(200)
     expect(await duplicate.json()).toMatchObject({ status: 'committed', duplicate: true })
     expect(direct).toHaveBeenCalledOnce()
+})
+
+it('starts a Timer batch directly in the existing work session without a root turn', async () => {
+    const turn = mockTurn()
+    const direct = vi.spyOn(runner, 'dispatchWorkSessionBatch').mockResolvedValue({
+        started: true,
+        sessionId: 'project-assistant:worker:installation-1:worker:ticket-1',
+    })
+    const response = await postBatch(batch({
+        target: { role: 'work_session', key: { workSessionId: 'ticket-1' } },
+        channelPrompt: '只关注发布事项。',
+        events: [{
+            sourceEventId: 'timer:timer-1:2026-12-26T00:00:00.000Z',
+            installationId: 'installation-1',
+            kind: 'timer.triggered',
+            timerId: 'timer-1',
+            workSessionId: 'ticket-1',
+            title: '发布前提醒',
+            instruction: '检查发布清单',
+            scheduledAt: '2026-12-26T00:00:00.000Z',
+            channelId: 'channel-1',
+            topicId: 'topic-1',
+        }],
+    }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+        status: 'committed', batchId: 'batch-1', events: 1,
+    })
+    await vi.waitFor(() => expect(direct).toHaveBeenCalledOnce())
+    expect(turn.run).not.toHaveBeenCalled()
+    const request = direct.mock.calls[0]?.[0]
+    expect(request).toMatchObject({
+        batchId: 'batch-1',
+        target: { role: 'work_session', key: { workSessionId: 'ticket-1' } },
+        channelPrompt: '只关注发布事项。',
+        events: [{
+            sourceEventId: 'timer:timer-1:2026-12-26T00:00:00.000Z',
+            workSessionId: 'ticket-1',
+        }],
+    })
 })
 
 it('keeps a channel batch out of the root while the project Router turn is active', async () => {

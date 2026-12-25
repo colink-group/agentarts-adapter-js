@@ -150,3 +150,41 @@ test('v1 keeps using the configured legacy bridge', () => {
   })
   assert.equal(bridge, legacy)
 })
+
+test('internal agent-message tools stay local and use the coordinator', async () => {
+  const calls = []
+  const internalMessages = {
+    async enqueueWorker(input) {
+      calls.push({ tool: 'agent_message', input })
+      return { ok: true, queued: true, kind: 'router' }
+    },
+    async enqueueRouterReply(input) {
+      calls.push({ tool: 'router_reply', input })
+      return { ok: true, queued: 2 }
+    },
+  }
+  const bridge = createProjectRoleBridge({
+    v2Config: { enabled: true },
+    legacyBridge: {
+      async call() {
+        throw new Error('the legacy bridge must not be used for internal messages')
+      },
+    },
+    baseDir: '/unused',
+    internalMessages,
+  })
+  const worker = await bridge.call('agent_message', { message: '请路由' }, {
+    ticketId: 'ticket:1',
+    installationId: 'inst-1',
+    channelId: 'channel-1',
+  })
+  assert.equal(worker.queued, true)
+  assert.equal(calls[0].tool, 'agent_message')
+  const router = await bridge.call('router_reply', { message: '已通知' }, {
+    internalTurnId: 'agent-message:1',
+    fromWorkSessionId: 'ticket:1',
+  })
+  assert.equal(router.queued, 2)
+  assert.equal(calls[1].tool, 'router_reply')
+  assert.equal(calls.length, 2)
+})
