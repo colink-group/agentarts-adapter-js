@@ -278,8 +278,13 @@ function workSessionBlock(workSessions) {
   ]
 }
 
-function channelReplyModeLines(replyMode) {
+function channelReplyModeLines(replyMode, replyToolEnabled = true) {
   if (replyMode === 'smart') {
+    if (replyToolEnabled === false) {
+      return [
+        '- 本批回复模式为智能回复（smart）：按项目频道提示词判断是否需要处理；未点名但相关的内容也可以 accept 交给 Worker 处理。本批没有发言工具，Worker 只能使用 colink_suggest_card 弹建议卡片，不能直接回复；不要因为不能直接发言就一律 ignore 相关内容。',
+      ]
+    }
     return [
       '- 本批回复模式为智能回复（smart）：按项目频道提示词判断是否需要回复；未点名但相关的内容也可以 accept 交给 Worker 直接回复。',
     ]
@@ -292,6 +297,22 @@ function channelReplyModeLines(replyMode) {
   return [
     '- 只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
     '- 如果消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop；不要因为它是聊天、问答、解释、建议或请求就接单。',
+  ]
+}
+
+function replyToolLines(replyToolEnabled, event) {
+  if (replyToolEnabled === false) {
+    return [
+      '- 本批没有原生 reply（发言）工具：Worker 只能使用 colink_suggest_card 弹建议卡片，不能发送频道消息。相关消息仍可 accept 交给 Worker 生成建议，不要因为不能直接发言就一律 ignore。',
+    ]
+  }
+  if (event?.replyAllowed === false) {
+    return [
+      '- 这条事件不是明确点名灵犀的用户消息（replyAllowed=false）：即使本批其他事件有发言工具，也不得用 reply 回复这条事件；Worker 只能使用 colink_suggest_card 弹建议卡片。',
+    ]
+  }
+  return [
+    '- 本批 Worker 有发言工具；只有明确点名灵犀的用户消息（replyAllowed=true）可以 reply，普通频道消息（replyAllowed=false）只能建议卡片。',
   ]
 }
 
@@ -320,6 +341,7 @@ function eventBlock(event, batchId) {
       `计划时间：${textOf(event.scheduledAt)}`,
       `频道 ID：${textOf(event.channelId)}`,
       `话题 ID：${textOf(event.topicId)}`,
+      `可发言（reply 工具）：${event.replyAllowed === false ? '否（只能建议卡片）' : '是'}`,
       '任务内容：',
       String(event.instruction ?? event.text ?? ''),
     ].join('\n')
@@ -332,6 +354,7 @@ function eventBlock(event, batchId) {
     `批次 ID：${batchId ?? '（未提供）'}`,
     `事件类型：${eventType === 'platform' ? '@类事件（platform）' : '普通消息事件（channel）'}`,
     `平台直接点名灵犀：${event.addressed === true || event.eventType === 'platform' ? '是' : '否'}`,
+    `可发言（reply 工具）：${event.replyAllowed === false ? '否（只能建议卡片）' : '是'}`,
     `频道 ID：${textOf(event.channelId)}`,
     `话题 ID：${textOf(event.topicId)}`,
     `消息 ID：${textOf(event.messageId)}`,
@@ -344,6 +367,7 @@ function eventBlock(event, batchId) {
 
 function channelRouterPrompt(event, batchId, rules = [], options = {}) {
   const replyMode = normaliseReplyMode(options.replyMode)
+  const replyToolEnabled = options.replyToolEnabled !== false
   const lines = [
     '【灵犀 · 频道级 router 任务】',
     eventBlock(event, batchId),
@@ -351,7 +375,8 @@ function channelRouterPrompt(event, batchId, rules = [], options = {}) {
     '这是项目助手从项目级 router 或 CCE 直接投递来的频道事件。请只处理这一条：',
     '- 调用 router_decide 提交结论；本会话是频道级 router，不能 delegate。',
     '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。如适合继续本频道已有的某个工作会话，在 accept 中传 workSessionId；否则不传，创建新工作会话。',
-    ...channelReplyModeLines(replyMode),
+    ...channelReplyModeLines(replyMode, replyToolEnabled),
+    ...replyToolLines(replyToolEnabled, event),
     '- 如果不该接单：kind="ignore" 或 kind="stop"。',
     '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
   ]
@@ -373,6 +398,7 @@ export function channelRouterPromptBatch(events, batchId, rules = [], options = 
   }
   if (events.length === 1) return channelRouterPrompt(events[0], batchId, rules, options)
   const replyMode = normaliseReplyMode(options.replyMode)
+  const replyToolEnabled = options.replyToolEnabled !== false
   const blocks = events.map((event) => eventBlock(event, batchId)).join('\n\n---\n\n')
   const lines = [
     '【灵犀 · 频道级 router 批量任务】',
@@ -384,7 +410,8 @@ export function channelRouterPromptBatch(events, batchId, rules = [], options = 
     '- 本会话是频道级 router，只能 accept / attach / stop / ignore，不能 delegate。',
     '- 必须为每条事件各调用一次 router_decide，并显式传入该事件的 sourceEventId；不能只处理第一条。',
     '- 如果接单：kind="accept"，填写 title（一句话说清这件事）、scope（这次授权干到哪儿为止）、acknowledgement（给提问者的回执）。如适合继续本频道已有的某个工作会话，在 accept 中传 workSessionId；否则不传，创建新工作会话。',
-    ...channelReplyModeLines(replyMode),
+    ...channelReplyModeLines(replyMode, replyToolEnabled),
+    ...replyToolLines(replyToolEnabled, events.length === 1 ? events[0] : null),
     '- 接单后项目助手会自动创建 worker 会话；不要自己创建后续会话，不要调用 reply，也不要直接发送消息。acknowledgement 只写入工单回执，不会对外发送。',
   ]
   lines.push(...channelPromptBlock(options.channelPrompt))
@@ -401,6 +428,8 @@ export function channelRouterPromptBatch(events, batchId, rules = [], options = 
 
 function workerPrompt(event, ticket, batchId, channelPrompt = '', options = {}) {
   const replyMode = normaliseReplyMode(options.replyMode)
+  const replyToolEnabled = options.replyToolEnabled !== false
+  const replyAllowed = replyToolEnabled && event?.replyAllowed !== false
   const lines = [
     '【灵犀 · Worker 工单】',
     `工单：${ticket.ticketId}`,
@@ -418,15 +447,26 @@ function workerPrompt(event, ticket, batchId, channelPrompt = '', options = {}) 
     '',
     '请完成这张工单：',
     '1. 用 worker_report 记录状态（例如 progress）。',
-    '2. 用 reply 发送最终回复；sourceEventId 用本次事件，message 是发给提问者的正文。',
-    '3. 只有这张工单确实需要码道 CodeArts 或果办 OfficeAce 执行具体工作时，才用 worker_reply_draft 以触发者本人名义写一条待本人确认的草稿；正文要回应上面的消息，简洁中文，不超过 100 词。只是聊天、解释、问答、给建议等不需要执行方干活的，不要写草稿，直接回复已经足够。',
-    workerReplyModeLine(replyMode),
-    '5. 用 worker_report(state="ready", summary=...) 报告完成；worker_report 的 summary 要说明这个工作会话负责什么任务，供频道 Router 下次选择已有工作会话。',
+    ...(replyAllowed
+      ? [
+          '2. 用 reply 发送最终回复；sourceEventId 用本次事件，message 是发给提问者的正文。',
+          '3. 只有这张工单确实需要码道 CodeArts 或果办 OfficeAce 执行具体工作时，才用 worker_reply_draft 以触发者本人名义写一条待本人确认的草稿；正文要回应上面的消息，简洁中文，不超过 100 词。只是聊天、解释、问答、给建议等不需要执行方干活的，不要写草稿，直接回复已经足够。',
+          workerReplyModeLine(replyMode),
+          '5. 用 worker_report(state="ready", summary=...) 报告完成；worker_report 的 summary 要说明这个工作会话负责什么任务，供频道 Router 下次选择已有工作会话。',
+        ]
+      : [
+          '2. 本批没有发言工具（或这条事件不是明确点名灵犀的用户消息）：不能调用 reply，也不能调用 worker_reply_draft；不要发送频道消息。如可用，使用 colink_suggest_card 为提问者弹出/更新建议发言卡片；如果没有合适建议或该工具不可用，只完成内部报告。',
+          '3. 用 worker_report(state="ready", summary=...) 报告完成；worker_report 的 summary 要说明这个工作会话负责什么任务，供频道 Router 下次选择已有工作会话。',
+        ]),
   ]
-  if (event.eventType === 'platform') {
+  if (replyAllowed && event.eventType === 'platform') {
     lines.push('这次是 @ 类事件：如确实需要执行方干活，草稿正文要 @ 执行方——代码需求 @码道 CodeArts，办公需求 @果办 OfficeAce；否则不要补草稿。')
   }
-  lines.push('最终回复由本 Worker 用 reply 发送；草稿仍由本人在 CoLink 确认，不能用草稿代替直接回复。')
+  if (replyAllowed) {
+    lines.push('最终回复由本 Worker 用 reply 发送；草稿仍由本人在 CoLink 确认，不能用草稿代替直接回复。')
+  } else {
+    lines.push('本批只能通过建议卡片提供建议，不能直接发言。')
+  }
   return lines.join('\n')
 }
 
@@ -599,6 +639,7 @@ export class ProjectTicketEngine {
     const batch = await this.#batch()
     const event = eventFor(batch, context, args)
     const replyMode = normaliseReplyMode(batch.replyMode)
+    const replyToolEnabled = batch.replyToolEnabled !== false
     assertReplyTarget(event, kind, replyMode)
     const installationId = installationOf(batch, event, context)
     const sourceEventId = textOf(event.sourceEventId)
@@ -701,6 +742,7 @@ export class ProjectTicketEngine {
             prompt: workerPrompt(event, ticket, batchId, batch.channelPrompt, {
               continuation: Boolean(requestedWorkSessionId),
               replyMode,
+              replyToolEnabled,
             }),
             installationId,
             timeoutMs: NEXT_TIMEOUT_MS,
@@ -723,6 +765,8 @@ export class ProjectTicketEngine {
               acknowledgement: ticket.acknowledgement,
               channelPrompt: textOf(batch.channelPrompt),
               replyMode,
+              replyToolEnabled,
+              replyAllowed: event.replyAllowed !== false,
               continuation: Boolean(requestedWorkSessionId),
             },
           },
@@ -767,6 +811,7 @@ export class ProjectTicketEngine {
               channelPrompt: batch.channelPrompt,
               workSessions,
               replyMode,
+              replyToolEnabled,
             }),
             installationId,
             timeoutMs: NEXT_TIMEOUT_MS,
@@ -783,6 +828,7 @@ export class ProjectTicketEngine {
               channelName: textOf(args.channelName) || null,
               channelPrompt: textOf(batch.channelPrompt),
               replyMode,
+              replyToolEnabled,
             },
           },
         }

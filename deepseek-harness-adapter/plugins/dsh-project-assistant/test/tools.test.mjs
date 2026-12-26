@@ -107,6 +107,24 @@ test('drafts refuse bot triggers and ticket-scoped memories need a ticket', asyn
   )
 })
 
+test('drafts refuse events that are only allowed to suggest cards', async () => {
+  const bridge = fakeBridge()
+  const binding = {
+    role: 'worker',
+    ticketId: 't1',
+    senderId: 'u1',
+    senderIsBot: false,
+    replyAllowed: false,
+  }
+  const draft = roleTools('worker', bridge, binding)
+    .find((tool) => tool.name === 'worker_reply_draft')
+  await assert.rejects(
+    () => draft.execute({ text: 'hi' }, {}),
+    /只能使用建议卡片/,
+  )
+  assert.equal(bridge.calls.length, 0)
+})
+
 test('router_reply is channel-only and only available during an internal agent-message turn', async () => {
   const bridge = fakeBridge()
   const project = roleTools('router', bridge, { role: 'router', route: 'project' })

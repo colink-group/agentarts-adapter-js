@@ -28,13 +28,15 @@ function withEnv(env, fn) {
 
 function fakeAgent(id) {
   const registered = []
+  const registrations = []
   const sections = []
   const agent = {
     id,
     ctx: {
       tools: {
-        register(definition) {
+        register(definition, options) {
           registered.push(definition)
+          registrations.push({ definition, options })
           return () => {}
         },
       },
@@ -52,7 +54,7 @@ function fakeAgent(id) {
       },
     },
   }
-  return { agent, registered, sections }
+  return { agent, registered, registrations, sections }
 }
 
 function applyTo(env = {}) {
@@ -394,18 +396,30 @@ test('v2 root session executes project routing locally without a dispatch tool',
 })
 
 test('only Worker sessions receive the final reply tool', () => {
+  const binding = { replyToolEnabled: false }
   const worker = fakeAgent('project-assistant:worker:installation-1:t1')
   const v2 = {
     enabled: true,
     appServiceUrl: 'http://127.0.0.1:9',
     aaApiKey: 'aa-key',
   }
-  assert.equal(registerWorkerReplyTool(worker.agent.ctx, v2), true)
+  assert.equal(registerWorkerReplyTool(worker.agent.ctx, v2, undefined, () => binding), true)
   assert.deepEqual(worker.registered.map((tool) => tool.name), ['reply'])
+  const options = worker.registrations[0].options
+  assert.equal(typeof options?.when, 'function')
+  assert.equal(options.when(), false)
+  binding.replyToolEnabled = true
+  assert.equal(options.when(), true)
+  binding.replyToolEnabled = undefined
+  assert.equal(options.when(), true)
 })
 
 test('router prompts forbid reply and the Worker prompt requires it', () => {
   assert.match(rolePrompt('worker', {}), /最终回复必须用 reply 发送/)
+  const suggestionOnly = rolePrompt('worker', { replyToolEnabled: false })
+  assert.match(suggestionOnly, /本批没有发言工具/)
+  assert.match(suggestionOnly, /colink_suggest_card/)
+  assert.doesNotMatch(suggestionOnly, /最终回复必须用 reply 发送/)
   for (const binding of [{ route: 'project' }, { route: 'channel' }]) {
     const prompt = rolePrompt('router', binding)
     assert.match(prompt, /不要调用 reply/)

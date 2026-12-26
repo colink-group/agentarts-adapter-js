@@ -14,13 +14,14 @@ function eventTargetPath(baseDir, sourceEventId) {
     createHash('sha256').update(sourceEventId).digest('hex') + '.json')
 }
 
-function writeTarget(baseDir, sourceEventId = 'event-1') {
+function writeTarget(baseDir, sourceEventId = 'event-1', extra = {}) {
   const path = eventTargetPath(baseDir, sourceEventId)
   mkdirSync(join(baseDir, '.aa-v2', 'events'), { recursive: true })
   writeFileSync(path, JSON.stringify({
     sourceEventId,
     aaInstanceId: 'aa-instance',
     target: { role: 'channel_router', key: { channelId: 'channel-1' } },
+    ...extra,
   }))
 }
 
@@ -62,6 +63,32 @@ test('reply injects the server-side target and posts only the fixed reply fields
     })
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('reply refuses an event explicitly marked suggestion-only', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-reply-suggestion-'))
+  writeTarget(dir, 'event-channel', { replyAllowed: false })
+  try {
+    const tool = createReplyTool({
+      baseDir: dir,
+      config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+    })
+    await assert.rejects(
+      () => tool.execute({ sourceEventId: 'event-channel', message: 'final' }, {}),
+      /只能使用建议卡片/,
+    )
+    const batchBlocked = createReplyTool({
+      baseDir: dir,
+      config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+      getContext: () => ({ replyToolEnabled: false }),
+    })
+    await assert.rejects(
+      () => batchBlocked.execute({ sourceEventId: 'event-channel', message: 'final' }, {}),
+      /当前批次没有发言工具/,
+    )
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

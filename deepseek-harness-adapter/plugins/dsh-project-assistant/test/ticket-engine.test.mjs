@@ -23,6 +23,7 @@ function setupBatch(overrides = {}, batchOverrides = {}) {
     installationId: 'inst-1',
     eventType: 'platform',
     eventTypeLabel: '@类事件',
+    replyAllowed: true,
     channelId: 'channel-1',
     topicId: 'topic-1',
     messageId: 'msg-1',
@@ -271,6 +272,90 @@ test('smart reply mode lets the Router judge messages that @ someone else', asyn
       delegate.next.context,
     )
     assert.equal(accept.decision, 'accept')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('channel-only batch carries no reply grant and Workers are steered to suggestion cards', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'channel',
+    eventTypeLabel: '普通消息',
+    addressed: false,
+    replyAllowed: false,
+    text: '想写个简略的计算器',
+  }, { replyMode: 'smart', replyToolEnabled: false })
+  try {
+    const engine = engineFor(dir)
+    const delegate = await engine.call(
+      'router_decide',
+      { kind: 'delegate', channelId: 'channel-1' },
+      projectContext(event),
+    )
+    assert.equal(delegate.next.context.replyToolEnabled, false)
+    assert.match(delegate.next.prompt, /本批没有原生 reply（发言）工具/)
+    assert.match(delegate.next.prompt, /colink_suggest_card/)
+    assert.doesNotMatch(delegate.next.prompt, /Worker 直接回复/)
+
+    const accept = await engine.call(
+      'router_decide',
+      { kind: 'accept', title: '写个简略计算器', scope: '只提出建议' },
+      delegate.next.context,
+    )
+    assert.equal(accept.next.context.replyToolEnabled, false)
+    assert.equal(accept.next.context.replyAllowed, false)
+    assert.match(accept.next.prompt, /本批没有发言工具/)
+    assert.match(accept.next.prompt, /colink_suggest_card/)
+    assert.match(accept.next.prompt, /不能调用 reply/)
+    assert.doesNotMatch(accept.next.prompt, /最终回复由本 Worker 用 reply 发送/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('mixed batch still withholds reply per event when the batch has a reply tool', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'channel',
+    eventTypeLabel: '普通消息',
+    addressed: false,
+    replyAllowed: false,
+    text: '普通频道讨论',
+  }, { replyMode: 'smart', replyToolEnabled: true })
+  try {
+    const engine = engineFor(dir)
+    const accept = await engine.call(
+      'router_decide',
+      { kind: 'accept', title: '普通频道讨论', scope: '只提出建议' },
+      projectContext(event, { route: 'channel' }),
+    )
+    assert.equal(accept.next.context.replyToolEnabled, true)
+    assert.equal(accept.next.context.replyAllowed, false)
+    assert.match(accept.next.prompt, /这条事件不是明确点名灵犀的用户消息/)
+    assert.doesNotMatch(accept.next.prompt, /最终回复由本 Worker 用 reply 发送/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('explicit user message retains the reply tool and reply prompt', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'platform',
+    eventTypeLabel: '@类事件',
+    addressed: true,
+    replyAllowed: true,
+    text: '@项目助手 看一下发布',
+  }, { replyMode: 'smart', replyToolEnabled: true })
+  try {
+    const engine = engineFor(dir)
+    const accept = await engine.call(
+      'router_decide',
+      { kind: 'accept', title: '看发布', scope: '只做判断' },
+      projectContext(event, { route: 'channel' }),
+    )
+    assert.equal(accept.next.context.replyToolEnabled, true)
+    assert.equal(accept.next.context.replyAllowed, true)
+    assert.match(accept.next.prompt, /用 reply 发送最终回复/)
+    assert.doesNotMatch(accept.next.prompt, /本批没有发言工具/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

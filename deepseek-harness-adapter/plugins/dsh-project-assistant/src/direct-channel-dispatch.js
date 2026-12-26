@@ -94,6 +94,13 @@ function parseBaseRequest(value) {
     }
     replyMode = body.replyMode
   }
+  let replyToolEnabled = true
+  if (body.replyToolEnabled !== undefined) {
+    if (typeof body.replyToolEnabled !== 'boolean') {
+      throw new Error('replyToolEnabled 必须是 boolean')
+    }
+    replyToolEnabled = body.replyToolEnabled
+  }
   return {
     batchId,
     installationId,
@@ -105,6 +112,7 @@ function parseBaseRequest(value) {
     mcpServers,
     channelPrompt: textOf(body.channelPrompt).slice(0, 4000),
     replyMode,
+    replyToolEnabled,
   }
 }
 
@@ -164,6 +172,7 @@ async function writeBatchContext(baseDir, request) {
       batchId: request.batchId,
       target: request.target,
       createdAt: now,
+      ...(typeof event.replyAllowed === 'boolean' ? { replyAllowed: event.replyAllowed } : {}),
     })
   }
   await writeJsonAtomic(join(baseDir, V2_STATE_DIR, 'current-batch.json'), {
@@ -177,6 +186,7 @@ async function writeBatchContext(baseDir, request) {
     routerInstructions: request.routerInstructions,
     channelPrompt: request.channelPrompt,
     replyMode: request.replyMode,
+    replyToolEnabled: request.replyToolEnabled,
     // Only the MCP identity is stored; auth is rebuilt from the v2 config by
     // the Worker setup path.
     mcpServers: request.mcpServers,
@@ -372,6 +382,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
             channelPrompt: dispatch.channelPrompt,
             workSessions,
             replyMode: dispatch.replyMode,
+            replyToolEnabled: dispatch.replyToolEnabled,
           },
         )
       }
@@ -397,6 +408,8 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           acknowledgement: ticket.acknowledgement,
           channelPrompt: dispatch.channelPrompt,
           replyMode: dispatch.replyMode,
+          replyToolEnabled: dispatch.replyToolEnabled,
+          replyAllowed: dispatch.events[0]?.replyAllowed !== false,
         },
         entrySessionId: dispatch.sessionId,
         timeoutMs: DISPATCH_TIMEOUT_MS,
@@ -413,6 +426,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           channelId,
           channelPrompt: dispatch.channelPrompt,
           replyMode: dispatch.replyMode,
+          replyToolEnabled: dispatch.replyToolEnabled,
           ...(dispatch.events.length === 1
             ? { sourceEventId: dispatch.events[0].sourceEventId }
             : {}),

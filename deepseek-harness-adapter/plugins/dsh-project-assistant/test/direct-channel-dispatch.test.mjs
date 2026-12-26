@@ -279,6 +279,45 @@ test('passes the mention reply mode to the channel Router prompt and batch', asy
   await waitIdle(discovery)
 })
 
+test('passes a channel-only reply grant and marks the event as suggestion-only', async (t) => {
+  const current = fixture(t)
+  await current.dispatch.ready
+  const discovery = discoveryFor(current)
+  const response = await post(discovery, batch({
+    replyMode: 'smart',
+    replyToolEnabled: false,
+    events: [{
+      ...batch().events[0],
+      eventType: 'channel',
+      addressed: false,
+      replyAllowed: false,
+      text: '想写个简略的计算器',
+    }],
+  }))
+  assert.equal(response.status, 200)
+  const call = current.calls[0]
+  assert.equal(call.context.replyToolEnabled, false)
+  assert.match(call.prompt, /本批没有原生 reply（发言）工具/)
+  assert.match(call.prompt, /colink_suggest_card/)
+  assert.match(call.prompt, /可发言（reply 工具）：否（只能建议卡片）/)
+
+  const currentBatch = JSON.parse(readFileSync(
+    join(current.baseDir, '.aa-v2', 'current-batch.json'),
+    'utf8',
+  ))
+  assert.equal(currentBatch.replyToolEnabled, false)
+  assert.equal(currentBatch.events[0].replyAllowed, false)
+  const targetPath = join(
+    current.baseDir,
+    '.aa-v2',
+    'events',
+    createHash('sha256').update('src_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa').digest('hex') + '.json',
+  )
+  assert.equal(JSON.parse(readFileSync(targetPath, 'utf8')).replyAllowed, false)
+  current.finish().resolve()
+  await waitIdle(discovery)
+})
+
 test('dispatches a Timer event straight to an existing work session', async (t) => {
   const current = fixture(t)
   await current.dispatch.ready
