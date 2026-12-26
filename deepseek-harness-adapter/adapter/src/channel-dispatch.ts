@@ -16,6 +16,8 @@ export interface ChannelDispatchRequest {
     channelPrompt?: string
     /** Project-level reply mode; omitted by old CCE batches. */
     replyMode?: 'smart' | 'mention'
+    /** Whether the Worker receives the native reply tool for this batch. */
+    replyToolEnabled?: boolean
     /** Sanitized: the plugin never receives MCP Authorization headers. */
     mcpServers: Array<{ name: string; type?: string; url?: string }>
 }

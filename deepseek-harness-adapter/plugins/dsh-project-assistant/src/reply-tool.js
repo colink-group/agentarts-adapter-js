@@ -69,11 +69,17 @@ export function createReplyTool({
       if (context && typeof context === 'object' && context.internalTurnId) {
         throw new Error('内部 agent-message 回合不能用 reply 对 CoLink 用户发言')
       }
+      if (context && typeof context === 'object' && context.replyToolEnabled === false) {
+        throw new Error('当前批次没有发言工具，不能调用 reply；只能使用建议卡片')
+      }
       const sourceEventId = textOf(value.sourceEventId)
       if (!sourceEventId) throw new Error('sourceEventId 不能为空')
       requireText(value.message, 'message', 'message 不能为空')
       const message = String(value.message)
       const target = await readEventTarget(baseDir, sourceEventId)
+      if (target.replyAllowed === false) {
+        throw new Error('该事件不是明确点名灵犀的用户消息，不能调用 reply；只能使用建议卡片')
+      }
       const aaInstanceId = String(target.aaInstanceId ?? config.aaInstanceId ?? '').trim()
       if (!aaInstanceId) throw new Error('缺少 AA instance id，无法提交 reply')
 

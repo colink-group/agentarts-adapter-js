@@ -47,6 +47,10 @@ function isDuplicateToolError(error) {
   return /already registered/i.test(String(error?.message ?? error))
 }
 
+function isReplyToolAllowed(binding) {
+  return binding?.replyToolEnabled !== false
+}
+
 /**
  * Only Worker sessions may send the final CoLink reply. Router sessions
  * (project root and channel) deliberately never receive this tool.
@@ -58,7 +62,10 @@ function isDuplicateToolError(error) {
 export function registerWorkerReplyTool(agentCtx, v2, log, getContext) {
   if (!v2?.enabled) return false
   try {
-    agentCtx.tools.register(createReplyTool({ config: v2, getContext }))
+    const options = typeof getContext === 'function'
+      ? { when: () => isReplyToolAllowed(getContext()) }
+      : undefined
+    agentCtx.tools.register(createReplyTool({ config: v2, getContext }), options)
     return true
   } catch (error) {
     if (!isDuplicateToolError(error)) {
@@ -121,7 +128,12 @@ export function apply(ctx) {
     if (binding.role === 'worker') registerWorkerReplyTool(agentCtx, v2, log, () => binding)
     for (const definition of definitions) {
       try {
-        agentCtx.tools.register(definition)
+        agentCtx.tools.register(
+          definition,
+          definition.name === 'worker_reply_draft'
+            ? { when: () => isReplyToolAllowed(binding) }
+            : undefined,
+        )
       } catch (error) {
         // A live session adopted after a plugin reload already has its scoped
         // tools. Treat only the duplicate as a no-op; real failures still surface.

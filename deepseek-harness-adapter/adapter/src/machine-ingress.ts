@@ -45,6 +45,7 @@ interface MachineBatch {
     routerInstructions: Array<{ name: string; instruction: string }>
     channelPrompt: string
     replyMode?: ReplyMode
+    replyToolEnabled?: boolean
     mcpServers: AcpMcpServer[]
 }
 
@@ -66,6 +67,7 @@ interface EventTarget {
     batchId: string
     target: TargetRef
     createdAt: string
+    replyAllowed?: boolean
 }
 
 /**
@@ -147,6 +149,7 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                         routerInstructions: batch.routerInstructions,
                         channelPrompt: batch.channelPrompt,
                         replyMode: batch.replyMode,
+                        replyToolEnabled: batch.replyToolEnabled,
                         // Keep credentials out of the loopback request and the
                         // durable batch file; Worker setup rebuilds auth from v2 config.
                         mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
@@ -181,6 +184,9 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                                 batchId: batch.batchId,
                                 target: batch.target,
                                 createdAt: now,
+                                ...(typeof event.replyAllowed === 'boolean'
+                                    ? { replyAllowed: event.replyAllowed }
+                                    : {}),
                             })))
                             await writeJson(join(base, 'current-batch.json'), {
                                 batchId: batch.batchId,
@@ -193,6 +199,7 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                                 routerInstructions: batch.routerInstructions,
                                 channelPrompt: batch.channelPrompt,
                                 replyMode: batch.replyMode,
+                                replyToolEnabled: batch.replyToolEnabled,
                                 // Keep credentials out of the durable batch file;
                                 // the Worker MCP bridge rebuilds auth from v2 config.
                                 mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
@@ -282,6 +289,7 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
     const routerInstructions = parseRouterInstructions(body.routerInstructions)
     const channelPrompt = optionalString(body.channelPrompt)?.trim().slice(0, 4000) ?? ''
     const replyMode = parseReplyMode(body.replyMode)
+    const replyToolEnabled = parseOptionalBoolean(body.replyToolEnabled, 'replyToolEnabled')
     const mcpServers = parseMcpServers(body.mcpServers)
     const events = body.events.map((entry, index) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -293,6 +301,10 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
         if (eventInstallation && eventInstallation !== installationId) {
             throw new ProtocolHttpError(400, 'INVALID_BATCH',
                 `events[${index}].installationId must match batch.installationId`)
+        }
+        if (event.replyAllowed !== undefined && typeof event.replyAllowed !== 'boolean') {
+            throw new ProtocolHttpError(400, 'INVALID_BATCH',
+                `events[${index}].replyAllowed must be a boolean`)
         }
         return { ...event, sourceEventId } as Record<string, unknown> & { sourceEventId: string }
     })
@@ -306,6 +318,7 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
         routerInstructions,
         channelPrompt,
         replyMode,
+        replyToolEnabled,
         mcpServers,
     }
 }
@@ -452,11 +465,14 @@ function batchQuery(batch: MachineBatch): string {
                 '本批未携带回复模式（旧批次兼容）：只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才把需要回复的消息交给 Worker 直接回复；明确点名灵犀的聊天/问答/解释/给建议也要交给 Worker，即使不需要码道/果办执行，也不能以“应由灵犀直接回复”为由 ignore。',
                 '消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不得 delegate/accept 或回复。',
             ].join('\n')
+    const replyToolLine = batch.replyToolEnabled === false
+        ? '本批没有原生 reply（发言）工具：Worker 只能使用 colink_suggest_card 弹建议卡片，不能发送频道消息；不要尝试调用 reply 或准备直接发言。'
+        : '当前会话有 reply 工具且需要最终回复某个事件时，调用原生工具 reply，传入该事件的 sourceEventId 和 message。每个 sourceEventId 只允许一条最终 reply；from 由 AA 服务端注入，不要自行填写 from 或目标。'
     return [
         '你收到一批 CCE Inbox 送达的项目频道事件。请按项目助手职责处理这批事件。',
         '当前会话是 Router 时，按系统指引调用 router_decide 提交 delegate/accept 等路由结论；最终回复由 Worker 会话发送，Router 不调用 reply。',
         replyModeLine,
-        '当前会话有 reply 工具且需要最终回复某个事件时，调用原生工具 reply，传入该事件的 sourceEventId 和 message。每个 sourceEventId 只允许一条最终 reply；from 由 AA 服务端注入，不要自行填写 from 或目标。',
+        replyToolLine,
         '批次如下（JSON）：',
         JSON.stringify({
             batchId: batch.batchId,
@@ -467,6 +483,7 @@ function batchQuery(batch: MachineBatch): string {
             events: batch.events,
             channelPrompt: batch.channelPrompt,
             replyMode,
+            replyToolEnabled: batch.replyToolEnabled,
         }, null, 2),
     ].join('\n')
 }
@@ -475,6 +492,12 @@ function parseReplyMode(value: unknown): ReplyMode | undefined {
     if (value === undefined) return undefined
     if (value === 'smart' || value === 'mention') return value
     throw new ProtocolHttpError(400, 'INVALID_BATCH', 'replyMode must be "smart" or "mention"')
+}
+
+function parseOptionalBoolean(value: unknown, field: string): boolean | undefined {
+    if (value === undefined) return undefined
+    if (typeof value === 'boolean') return value
+    throw new ProtocolHttpError(400, 'INVALID_BATCH', `${field} must be a boolean`)
 }
 
 function stateDirectory(runner: DshRunner): string {
