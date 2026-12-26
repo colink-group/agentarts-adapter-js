@@ -121,7 +121,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
     jsonTool({
       name: 'router_decide',
       description:
-        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement；可带 workSessionId 继续已有工作会话）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才接受或 delegate；明确点名灵犀的聊天/问答/解释/给建议也要交给 Worker 直接回复，不能以“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。消息 @ 的是其他人、正文没有点名灵犀或项目助手，或没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不能接单或回复。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
+        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement；可带 workSessionId 继续已有工作会话）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。回复模式由当前批次给出：mention（仅 @）只接受平台直接点名灵犀（addressed=true）的消息；smart（智能回复）按项目频道提示词判断，未点名但相关的内容也可以接受或 delegate。不要自行套用固定的点名/未点名规则。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
       parameters: {
         type: 'object',
         properties: {

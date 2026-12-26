@@ -14,6 +14,8 @@ export interface ChannelDispatchRequest {
     routerInstructions: Array<{ name: string; instruction: string }>
     /** Project-level channel prompt shared by all channels. */
     channelPrompt?: string
+    /** Project-level reply mode; omitted by old CCE batches. */
+    replyMode?: 'smart' | 'mention'
     /** Sanitized: the plugin never receives MCP Authorization headers. */
     mcpServers: Array<{ name: string; type?: string; url?: string }>
 }

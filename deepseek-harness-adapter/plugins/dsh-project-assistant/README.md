@@ -63,18 +63,24 @@ Platform root session (v2 project Router):
 
 The root Router deliberately has **no** `reply` tool.
 
-Direct chat is still a Worker task, but only when the message is actually
-addressed to 灵犀: either the platform addresses the App (`addressed=true`) or
-the text explicitly names “灵犀”/“项目助手”. Such a message—including plain-text
-chat, explanation, Q&A or advice without a platform @—must be delegated by the
-project Router and accepted by the channel Router; the Worker then replies with
+Direct chat is still a Worker task. Whether the Router delegates/accepts a
+message is controlled by the current batch's `replyMode` and the project-level
+`channelPrompt`:
+
+- `smart`: the Router may delegate/accept related unaddressed messages,
+  including messages that @ someone else, when the channel prompt says 灵犀
+  should engage. The plugin does not apply a fixed “must name 灵犀” guard.
+- `mention`: only a platform @ (`addressed=true` / `eventType=platform`) may be
+  delegated or accepted. A text-only name does not count.
+- Old CCE batches without `replyMode` keep the historical explicit-name guard:
+  platform @ or text “灵犀”/“项目助手” is required, and a message that @s another
+  person is rejected.
+
+When a chat/explanation/Q&A/advice is accepted, the Worker replies with
 `reply` and must not write a `worker_reply_draft` just because it is
-conversational. The v2 plugin also rejects `delegate`/`accept` for a message
-that has no assistant address, including a message that @s another person
-(for example “@陆正阳 看看呢”), so the Router must `ignore`/`stop` it. Router
-sessions must not ignore an addressed chat on the ground that no
-CodeArts/OfficeAce execution is needed or that “灵犀 will reply directly” — in
-v2 only the Worker can send the final reply.
+conversational. Router sessions must not ignore an accepted chat on the ground
+that no CodeArts/OfficeAce execution is needed or that “灵犀 will reply
+directly” — in v2 only the Worker can send the final reply.
 
 Internal router sessions:
 

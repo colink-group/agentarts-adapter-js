@@ -59,6 +59,7 @@ function batch(overrides: Record<string, unknown> = {}) {
         aaInstanceId: 'aa-instance-1',
         sessionId: 'machine-session-1',
         target: { role: 'project_router', key: {} },
+        replyMode: 'smart',
         routerInstructions: [{ name: '只处理发布', instruction: '非发布事项一律忽略。' }],
         events: [{
             sourceEventId: 'source-event-1',
@@ -129,6 +130,7 @@ it('commits a batch into the Managed Chat conversation and records the server-si
     const query = turn.run.mock.calls[0]?.[0]?.query as string
     expect(query).toContain('router_decide')
     expect(query).toContain('交给 Worker 直接回复')
+    expect(query).toContain('智能回复（smart）')
     expect(query).toContain('当前会话有 reply 工具且需要最终回复某个事件时')
 
     turn.finish('done')
@@ -150,6 +152,7 @@ it('commits a batch into the Managed Chat conversation and records the server-si
         sourceEventIds: ['source-event-1'],
         events: [expect.objectContaining({ sourceEventId: 'source-event-1', text: 'please check the release' })],
         routerInstructions: [{ name: '只处理发布', instruction: '非发布事项一律忽略。' }],
+        replyMode: 'smart',
     })
 })
 
@@ -233,6 +236,14 @@ it('rejects a batch whose session does not match the platform session header', a
     expect(turn.run).not.toHaveBeenCalled()
 })
 
+it('rejects a batch with an invalid replyMode', async () => {
+    const turn = mockTurn()
+    const response = await postBatch(batch({ replyMode: 'always' }))
+    expect(response.status).toBe(400)
+    await response.text()
+    expect(turn.run).not.toHaveBeenCalled()
+})
+
 it('starts a channel batch directly in the channel Router without a root turn', async () => {
     const turn = mockTurn()
     const direct = vi.spyOn(runner, 'dispatchChannelBatch').mockResolvedValue({
@@ -262,6 +273,7 @@ it('starts a channel batch directly in the channel Router without a root turn', 
         target: { role: 'channel_router', key: { channelId: 'channel-1' } },
         events: [{ sourceEventId: 'source-event-1' }],
         channelPrompt: '关注发布计划。',
+        replyMode: 'smart',
     })
     expect(request?.mcpServers).toEqual([{
         name: 'colink',
@@ -287,6 +299,7 @@ it('starts a Timer batch directly in the existing work session without a root tu
     const response = await postBatch(batch({
         target: { role: 'work_session', key: { workSessionId: 'ticket-1' } },
         channelPrompt: '只关注发布事项。',
+        replyMode: 'smart',
         events: [{
             sourceEventId: 'timer:timer-1:2026-12-26T00:00:00.000Z',
             installationId: 'installation-1',
