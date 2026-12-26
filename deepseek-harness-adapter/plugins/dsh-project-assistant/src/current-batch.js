@@ -63,6 +63,9 @@ export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || pr
     : eventIds
   const orderedIds = sourceEventIds.length ? sourceEventIds : eventIds
   if (!orderedIds.length) return null
+  const replyMode = raw.replyMode === 'smart' || raw.replyMode === 'mention'
+    ? raw.replyMode
+    : 'legacy'
   return {
     batchId: typeof raw.batchId === 'string' ? raw.batchId : null,
     sourceEventId: orderedIds[0],
@@ -72,6 +75,7 @@ export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || pr
     channelPrompt: typeof raw.channelPrompt === 'string'
       ? raw.channelPrompt.trim().slice(0, 4000)
       : '',
+    replyMode,
     events,
     routerInstructions: routerInstructionsOf(raw.routerInstructions),
     mcpServers: mcpServersOf(raw.mcpServers),

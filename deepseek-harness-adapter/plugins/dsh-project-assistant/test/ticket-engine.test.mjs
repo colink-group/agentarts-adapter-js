@@ -216,6 +216,112 @@ test('router_decide refuses to delegate/accept a message that @s another person'
   }
 })
 
+test('smart reply mode allows unaddressed related messages', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'channel',
+    eventTypeLabel: '普通消息',
+    addressed: false,
+    text: '发布风险需要第三方澄清',
+  }, { replyMode: 'smart' })
+  try {
+    const engine = engineFor(dir)
+    const delegate = await engine.call(
+      'router_decide',
+      { kind: 'delegate', channelId: 'channel-1' },
+      projectContext(event),
+    )
+    assert.equal(delegate.decision, 'delegate')
+    assert.equal(delegate.next.context.replyMode, 'smart')
+    assert.match(delegate.next.prompt, /智能回复（smart）/)
+    assert.match(delegate.next.prompt, /未点名但相关的内容也可以 accept/)
+
+    const accept = await engine.call(
+      'router_decide',
+      { kind: 'accept', title: '判断发布风险', scope: '只做判断' },
+      delegate.next.context,
+    )
+    assert.equal(accept.decision, 'accept')
+    assert.equal(accept.next.context.replyMode, 'smart')
+    assert.match(accept.next.prompt, /智能回复模式/)
+    assert.match(accept.next.prompt, /不需要再判断是否点名/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('smart reply mode lets the Router judge messages that @ someone else', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'channel',
+    eventTypeLabel: '普通消息',
+    addressed: false,
+    text: '@陆正阳 看看呢',
+    mentions: { items: [{ target: { userId: 'user-2' }, display: '陆正阳' }] },
+  }, { replyMode: 'smart' })
+  try {
+    const engine = engineFor(dir)
+    const delegate = await engine.call(
+      'router_decide',
+      { kind: 'delegate', channelId: 'channel-1' },
+      projectContext(event),
+    )
+    assert.equal(delegate.decision, 'delegate')
+    const accept = await engine.call(
+      'router_decide',
+      { kind: 'accept', title: '看看', scope: '看看' },
+      delegate.next.context,
+    )
+    assert.equal(accept.decision, 'accept')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('mention reply mode only accepts platform @ messages', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'channel',
+    eventTypeLabel: '普通消息',
+    addressed: false,
+    text: '灵犀 看一下发布',
+  }, { replyMode: 'mention' })
+  try {
+    const engine = engineFor(dir)
+    await assert.rejects(
+      engine.call(
+        'router_decide',
+        { kind: 'delegate', channelId: 'channel-1' },
+        projectContext(event),
+      ),
+      /仅 @ 回复模式/,
+    )
+    await assert.rejects(
+      engine.call(
+        'router_decide',
+        { kind: 'accept', title: '看发布', scope: '只做判断' },
+        projectContext(event, { route: 'channel' }),
+      ),
+      /仅 @ 回复模式/,
+    )
+    const prompt = channelRouterPromptBatch([event], 'batch-1', [], { replyMode: 'mention' })
+    assert.match(prompt, /仅 @ 回复（mention）/)
+    assert.doesNotMatch(prompt, /只有平台直接点名灵犀（addressed=true），或消息正文明确点名/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  const platform = setupBatch({}, { replyMode: 'mention' })
+  try {
+    const engine = engineFor(platform.dir)
+    const accept = await engine.call(
+      'router_decide',
+      { kind: 'accept', title: '看发布', scope: '只做判断' },
+      projectContext(platform.event, { route: 'channel' }),
+    )
+    assert.equal(accept.decision, 'accept')
+  } finally {
+    rmSync(platform.dir, { recursive: true, force: true })
+  }
+})
+
 test('ignore, unfinished and handback finish the reply status; handback updates the ticket', async () => {
   const { dir, event } = setupBatch()
   const calls = []

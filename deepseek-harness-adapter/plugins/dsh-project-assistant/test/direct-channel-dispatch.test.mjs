@@ -242,17 +242,39 @@ test('injects the project-level channelPrompt into the channel Router prompt and
   const discovery = discoveryFor(current)
   const response = await post(discovery, batch({
     channelPrompt: '重点关注发布计划和风险。',
+    replyMode: 'smart',
   }))
   assert.equal(response.status, 200)
   const call = current.calls[0]
   assert.equal(call.context.channelPrompt, '重点关注发布计划和风险。')
+  assert.equal(call.context.replyMode, 'smart')
   assert.match(call.prompt, /项目级频道提示词/)
   assert.match(call.prompt, /重点关注发布计划和风险。/)
+  assert.match(call.prompt, /智能回复（smart）/)
   const currentBatch = JSON.parse(readFileSync(
     join(current.baseDir, '.aa-v2', 'current-batch.json'),
     'utf8',
   ))
   assert.equal(currentBatch.channelPrompt, '重点关注发布计划和风险。')
+  assert.equal(currentBatch.replyMode, 'smart')
+  current.finish().resolve()
+  await waitIdle(discovery)
+})
+
+test('passes the mention reply mode to the channel Router prompt and batch', async (t) => {
+  const current = fixture(t)
+  await current.dispatch.ready
+  const discovery = discoveryFor(current)
+  const response = await post(discovery, batch({ replyMode: 'mention' }))
+  assert.equal(response.status, 200)
+  const call = current.calls[0]
+  assert.equal(call.context.replyMode, 'mention')
+  assert.match(call.prompt, /仅 @ 回复（mention）/)
+  const currentBatch = JSON.parse(readFileSync(
+    join(current.baseDir, '.aa-v2', 'current-batch.json'),
+    'utf8',
+  ))
+  assert.equal(currentBatch.replyMode, 'mention')
   current.finish().resolve()
   await waitIdle(discovery)
 })

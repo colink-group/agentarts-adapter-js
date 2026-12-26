@@ -87,6 +87,13 @@ function parseBaseRequest(value) {
     })
     .filter(Boolean)
     .slice(0, 8)
+  let replyMode = 'legacy'
+  if (body.replyMode !== undefined) {
+    if (body.replyMode !== 'smart' && body.replyMode !== 'mention') {
+      throw new Error('replyMode 只能是 smart 或 mention')
+    }
+    replyMode = body.replyMode
+  }
   return {
     batchId,
     installationId,
@@ -97,6 +104,7 @@ function parseBaseRequest(value) {
     routerInstructions,
     mcpServers,
     channelPrompt: textOf(body.channelPrompt).slice(0, 4000),
+    replyMode,
   }
 }
 
@@ -168,6 +176,7 @@ async function writeBatchContext(baseDir, request) {
     events: request.events,
     routerInstructions: request.routerInstructions,
     channelPrompt: request.channelPrompt,
+    replyMode: request.replyMode,
     // Only the MCP identity is stored; auth is rebuilt from the v2 config by
     // the Worker setup path.
     mcpServers: request.mcpServers,
@@ -359,7 +368,11 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           dispatch.events,
           dispatch.batchId,
           dispatch.routerInstructions,
-          { channelPrompt: dispatch.channelPrompt, workSessions },
+          {
+            channelPrompt: dispatch.channelPrompt,
+            workSessions,
+            replyMode: dispatch.replyMode,
+          },
         )
       }
       const result = await sessions.start(isWorkSession ? {
@@ -383,6 +396,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           scope: ticket.scope,
           acknowledgement: ticket.acknowledgement,
           channelPrompt: dispatch.channelPrompt,
+          replyMode: dispatch.replyMode,
         },
         entrySessionId: dispatch.sessionId,
         timeoutMs: DISPATCH_TIMEOUT_MS,
@@ -398,6 +412,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           batchId: dispatch.batchId,
           channelId,
           channelPrompt: dispatch.channelPrompt,
+          replyMode: dispatch.replyMode,
           ...(dispatch.events.length === 1
             ? { sourceEventId: dispatch.events[0].sourceEventId }
             : {}),

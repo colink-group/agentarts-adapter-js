@@ -52,6 +52,7 @@ function request() {
         target: { role: 'channel_router', key: { channelId: 'channel-1' } },
         events: [{ sourceEventId: 'source-event-1', text: 'hello' }],
         routerInstructions: [{ name: 'rule', instruction: 'only releases' }],
+        replyMode: 'smart' as const,
         mcpServers: [{ name: 'colink', type: 'http', url: 'https://cce.example.test/mcp' }],
     }
 }
@@ -141,5 +142,6 @@ it('posts a Timer work-session batch to the work-session endpoint', async () => 
     expect(JSON.parse(seen[0]?.body ?? '{}')).toMatchObject({
         target: { role: 'work_session', key: { workSessionId: 'ticket-1' } },
         channelPrompt: '只关注发布事项。',
+        replyMode: 'smart',
     })
 })
