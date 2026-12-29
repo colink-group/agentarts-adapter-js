@@ -18,6 +18,8 @@ export interface ChannelDispatchRequest {
     replyMode?: 'smart' | 'mention'
     /** Whether the Worker receives the native reply tool for this batch. */
     replyToolEnabled?: boolean
+    /** Whether the Worker may submit a suggestion card through the reply tool. */
+    suggestionsEnabled?: boolean
     /** Sanitized: the plugin never receives MCP Authorization headers. */
     mcpServers: Array<{ name: string; type?: string; url?: string }>
 }

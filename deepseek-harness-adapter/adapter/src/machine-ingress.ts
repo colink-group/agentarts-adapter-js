@@ -46,6 +46,7 @@ interface MachineBatch {
     channelPrompt: string
     replyMode?: ReplyMode
     replyToolEnabled?: boolean
+    suggestionsEnabled?: boolean
     mcpServers: AcpMcpServer[]
 }
 
@@ -150,6 +151,7 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                         channelPrompt: batch.channelPrompt,
                         replyMode: batch.replyMode,
                         replyToolEnabled: batch.replyToolEnabled,
+                        suggestionsEnabled: batch.suggestionsEnabled,
                         // Keep credentials out of the loopback request and the
                         // durable batch file; Worker setup rebuilds auth from v2 config.
                         mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
@@ -200,6 +202,7 @@ export function mountMachineIngress(app: AgentArtsRuntimeApp, runner: DshRunner,
                                 channelPrompt: batch.channelPrompt,
                                 replyMode: batch.replyMode,
                                 replyToolEnabled: batch.replyToolEnabled,
+                                suggestionsEnabled: batch.suggestionsEnabled,
                                 // Keep credentials out of the durable batch file;
                                 // the Worker MCP bridge rebuilds auth from v2 config.
                                 mcpServers: batch.mcpServers.map(({ name, type, url }) => ({ name, type, url })),
@@ -290,6 +293,7 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
     const channelPrompt = optionalString(body.channelPrompt)?.trim().slice(0, 4000) ?? ''
     const replyMode = parseReplyMode(body.replyMode)
     const replyToolEnabled = parseOptionalBoolean(body.replyToolEnabled, 'replyToolEnabled')
+    const suggestionsEnabled = parseOptionalBoolean(body.suggestionsEnabled, 'suggestionsEnabled')
     const mcpServers = parseMcpServers(body.mcpServers)
     const events = body.events.map((entry, index) => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -319,6 +323,7 @@ async function readBatch(request: ProtocolRequest): Promise<MachineBatch> {
         channelPrompt,
         replyMode,
         replyToolEnabled,
+        suggestionsEnabled,
         mcpServers,
     }
 }
@@ -458,16 +463,19 @@ function platformSession(headers: Readonly<IncomingHttpHeaders>): string | undef
 function batchQuery(batch: MachineBatch): string {
     const replyMode = batch.replyMode ?? 'legacy'
     const replyModeLine = replyMode === 'smart'
-        ? '本批回复模式为智能回复（smart）：按项目频道提示词判断是否需要回复；未点名但相关的内容也可以交给 Worker 直接回复。'
+        ? '本批回复模式为智能回复（smart）：按项目频道提示词判断是否需要回复；未点名但相关的内容也可以交给 Worker 直接回复或提交建议卡片。'
         : replyMode === 'mention'
             ? '本批回复模式为仅 @ 回复（mention）：只有平台直接点名灵犀（addressed=true）的消息才交给 Worker；其他消息必须 ignore/stop。'
             : [
                 '本批未携带回复模式（旧批次兼容）：只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才把需要回复的消息交给 Worker 直接回复；明确点名灵犀的聊天/问答/解释/给建议也要交给 Worker，即使不需要码道/果办执行，也不能以“应由灵犀直接回复”为由 ignore。',
                 '消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不得 delegate/accept 或回复。',
             ].join('\n')
+    const suggestionsEnabled = batch.suggestionsEnabled === true
     const replyToolLine = batch.replyToolEnabled === false
-        ? '本批没有原生 reply（发言）工具：Worker 只能使用 colink_suggest_card 弹建议卡片，不能发送频道消息；不要尝试调用 reply 或准备直接发言。'
-        : '当前会话有 reply 工具且需要最终回复某个事件时，调用原生工具 reply，传入该事件的 sourceEventId 和 message。每个 sourceEventId 只允许一条最终 reply；from 由 AA 服务端注入，不要自行填写 from 或目标。'
+        ? suggestionsEnabled
+            ? '本批不允许直接发言：Worker 仍有 reply 工具（suggestion 形态），只能提交建议卡片，不能发送频道消息；不要尝试准备直接发言。'
+            : '本批没有 reply 工具，也没有启用建议卡片：Worker 不能发送频道消息，也不能提交建议卡片；只完成内部报告。'
+        : '当前会话有 reply 工具且需要最终回复某个事件时，调用原生工具 reply，传入该事件的 sourceEventId 和 message；未点名事件只能用 reply 的 suggestion 形态提交建议卡片（若启用）。每个 sourceEventId 只允许一条最终 reply；from 由 AA 服务端注入，不要自行填写 from 或目标。'
     return [
         '你收到一批 CCE Inbox 送达的项目频道事件。请按项目助手职责处理这批事件。',
         '当前会话是 Router 时，按系统指引调用 router_decide 提交 delegate/accept 等路由结论；最终回复由 Worker 会话发送，Router 不调用 reply。',
@@ -484,6 +492,7 @@ function batchQuery(batch: MachineBatch): string {
             channelPrompt: batch.channelPrompt,
             replyMode,
             replyToolEnabled: batch.replyToolEnabled,
+            suggestionsEnabled: batch.suggestionsEnabled,
         }, null, 2),
     ].join('\n')
 }

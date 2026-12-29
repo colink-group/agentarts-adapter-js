@@ -156,10 +156,11 @@ it('commits a batch into the Managed Chat conversation and records the server-si
     })
 })
 
-it('forwards a channel-only reply-tool denial into the root batch and event target', async () => {
+it('forwards a channel-only suggestion grant into the root batch and event target', async () => {
     const turn = mockTurn()
     const response = await postBatch(batch({
         replyToolEnabled: false,
+        suggestionsEnabled: true,
         events: [{
             sourceEventId: 'source-channel-only',
             installationId: 'installation-1',
@@ -175,9 +176,11 @@ it('forwards a channel-only reply-tool denial into the root batch and event targ
     await response.text()
     await vi.waitFor(() => expect(turn.run).toHaveBeenCalledOnce())
     const query = turn.run.mock.calls[0]?.[0]?.query as string
-    expect(query).toContain('本批没有原生 reply（发言）工具')
-    expect(query).toContain('colink_suggest_card')
+    expect(query).toContain('本批不允许直接发言')
+    expect(query).toContain('Worker 仍有 reply 工具（suggestion 形态），只能提交建议卡片')
+    expect(query).not.toContain('colink_suggest_card')
     expect(query).toContain('"replyToolEnabled": false')
+    expect(query).toContain('"suggestionsEnabled": true')
 
     const targetFile = join(runner.runtime.config.workspaceCwd, '.aa-v2', 'events',
         createHash('sha256').update('source-channel-only').digest('hex') + '.json')
@@ -186,6 +189,7 @@ it('forwards a channel-only reply-tool denial into the root batch and event targ
     const currentBatch = JSON.parse(await readFile(
         join(runner.runtime.config.workspaceCwd, '.aa-v2', 'current-batch.json'), 'utf8'))
     expect(currentBatch.replyToolEnabled).toBe(false)
+    expect(currentBatch.suggestionsEnabled).toBe(true)
     expect(currentBatch.events[0].replyAllowed).toBe(false)
     turn.finish('done')
     await vi.waitFor(async () => expect(await history()).toContain('source-channel-only'))
@@ -287,6 +291,14 @@ it('rejects a batch with a non-boolean replyToolEnabled', async () => {
     expect(turn.run).not.toHaveBeenCalled()
 })
 
+it('rejects a batch with a non-boolean suggestionsEnabled', async () => {
+    const turn = mockTurn()
+    const response = await postBatch(batch({ suggestionsEnabled: 'yes' }))
+    expect(response.status).toBe(400)
+    await response.text()
+    expect(turn.run).not.toHaveBeenCalled()
+})
+
 it('starts a channel batch directly in the channel Router without a root turn', async () => {
     const turn = mockTurn()
     const direct = vi.spyOn(runner, 'dispatchChannelBatch').mockResolvedValue({
@@ -304,6 +316,7 @@ it('starts a channel batch directly in the channel Router without a root turn', 
         mcpServers,
         channelPrompt: '关注发布计划。',
         replyToolEnabled: false,
+        suggestionsEnabled: true,
     }))
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
@@ -319,6 +332,7 @@ it('starts a channel batch directly in the channel Router without a root turn', 
         channelPrompt: '关注发布计划。',
         replyMode: 'smart',
         replyToolEnabled: false,
+        suggestionsEnabled: true,
     })
     expect(request?.mcpServers).toEqual([{
         name: 'colink',

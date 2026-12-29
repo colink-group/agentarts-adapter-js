@@ -67,6 +67,7 @@ export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || pr
     ? raw.replyMode
     : 'legacy'
   const replyToolEnabled = raw.replyToolEnabled !== false
+  const suggestionsEnabled = raw.suggestionsEnabled === true
   return {
     batchId: typeof raw.batchId === 'string' ? raw.batchId : null,
     sourceEventId: orderedIds[0],
@@ -78,6 +79,7 @@ export async function readCurrentBatch(baseDir = process.env.DSH_AGENT_CWD || pr
       : '',
     replyMode,
     replyToolEnabled,
+    suggestionsEnabled,
     events,
     routerInstructions: routerInstructionsOf(raw.routerInstructions),
     mcpServers: mcpServersOf(raw.mcpServers),

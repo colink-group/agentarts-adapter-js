@@ -77,7 +77,7 @@ test('reply refuses an event explicitly marked suggestion-only', async () => {
     })
     await assert.rejects(
       () => tool.execute({ sourceEventId: 'event-channel', message: 'final' }, {}),
-      /只能使用建议卡片/,
+      /可改用 suggestion/,
     )
     const batchBlocked = createReplyTool({
       baseDir: dir,
@@ -86,7 +86,109 @@ test('reply refuses an event explicitly marked suggestion-only', async () => {
     })
     await assert.rejects(
       () => batchBlocked.execute({ sourceEventId: 'event-channel', message: 'final' }, {}),
-      /当前批次没有发言工具/,
+      /当前批次不允许直接发言/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('reply posts a suggestion card through the same endpoint and carries its mention', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-reply-card-'))
+  writeTarget(dir, 'event-channel', { replyAllowed: false })
+  const received = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => { body += chunk })
+    req.on('end', () => {
+      received.push({ headers: req.headers, body: JSON.parse(body) })
+      res.writeHead(202, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, duplicate: false, reply: { id: 'r2' }, actions: [{ id: 'a1' }] }))
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const port = server.address().port
+    const tool = createReplyTool({
+      baseDir: dir,
+      config: {
+        appServiceUrl: `http://127.0.0.1:${port}`,
+        aaApiKey: 'aa-key',
+        aaInstanceId: 'fallback',
+        requestTimeoutMs: 5000,
+      },
+      getContext: () => ({ replyToolEnabled: false, suggestionsEnabled: true }),
+    })
+    const result = await tool.execute({
+      sourceEventId: 'event-channel',
+      suggestion: {
+        items: ['@果办 OfficeAce 帮我看一下'],
+        mention: { label: '果办 OfficeAce', target: { type: 'app', installationId: 'app-1' } },
+      },
+    }, {})
+    assert.deepEqual(result, { ok: true, duplicate: false, reply: { id: 'r2' }, actions: [{ id: 'a1' }] })
+    assert.equal(received.length, 1)
+    assert.deepEqual(received[0].body, {
+      sourceEventId: 'event-channel',
+      from: { role: 'channel_router', key: { channelId: 'channel-1' } },
+      actions: [{
+        type: 'colink.suggest_card',
+        payload: {
+          items: ['@果办 OfficeAce 帮我看一下'],
+          mention: { label: '果办 OfficeAce', target: { type: 'app', installationId: 'app-1' } },
+        },
+      }],
+    })
+    assert.equal('message' in received[0].body, false)
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('reply validates suggestion grants and shape before sending', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-reply-card-invalid-'))
+  writeTarget(dir, 'event-channel', { replyAllowed: false })
+  try {
+    const tool = createReplyTool({
+      baseDir: dir,
+      config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+      getContext: () => ({ replyToolEnabled: false, suggestionsEnabled: true }),
+    })
+    await assert.rejects(
+      () => tool.execute({ sourceEventId: 'event-channel', suggestion: { items: ['a', 'a'] } }, {}),
+      /suggestion.items 不能重复/,
+    )
+    await assert.rejects(
+      () => tool.execute({
+        sourceEventId: 'event-channel',
+        suggestion: {
+          items: ['a'],
+          mention: { label: 'x', target: { type: 'user', userId: 'bad id' } },
+        },
+      }, {}),
+      /suggestion.mention.target/,
+    )
+    await assert.rejects(
+      () => tool.execute({
+        sourceEventId: 'event-channel',
+        message: 'direct',
+        suggestion: { items: ['card'] },
+      }, {}),
+      /只能二选一/,
+    )
+    await assert.rejects(
+      () => tool.execute({ sourceEventId: 'event-channel', message: 'direct' }, {}),
+      /当前批次不允许直接发言/,
+    )
+    const disabled = createReplyTool({
+      baseDir: dir,
+      config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+      getContext: () => ({ replyToolEnabled: false, suggestionsEnabled: false }),
+    })
+    await assert.rejects(
+      () => disabled.execute({ sourceEventId: 'event-channel', suggestion: { items: ['card'] } }, {}),
+      /没有启用建议卡片/,
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
