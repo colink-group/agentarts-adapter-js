@@ -279,13 +279,14 @@ test('passes the mention reply mode to the channel Router prompt and batch', asy
   await waitIdle(discovery)
 })
 
-test('passes a channel-only reply grant and marks the event as suggestion-only', async (t) => {
+test('passes a channel-only suggestion grant and steers the event to the reply suggestion shape', async (t) => {
   const current = fixture(t)
   await current.dispatch.ready
   const discovery = discoveryFor(current)
   const response = await post(discovery, batch({
     replyMode: 'smart',
     replyToolEnabled: false,
+    suggestionsEnabled: true,
     events: [{
       ...batch().events[0],
       eventType: 'channel',
@@ -297,15 +298,18 @@ test('passes a channel-only reply grant and marks the event as suggestion-only',
   assert.equal(response.status, 200)
   const call = current.calls[0]
   assert.equal(call.context.replyToolEnabled, false)
-  assert.match(call.prompt, /本批没有原生 reply（发言）工具/)
-  assert.match(call.prompt, /colink_suggest_card/)
-  assert.match(call.prompt, /可发言（reply 工具）：否（只能建议卡片）/)
+  assert.equal(call.context.suggestionsEnabled, true)
+  assert.match(call.prompt, /本批不允许直接发言/)
+  assert.match(call.prompt, /suggestion 形态提交建议卡片/)
+  assert.match(call.prompt, /可提交建议卡片（reply 工具 suggestion 形态）：是/)
+  assert.doesNotMatch(call.prompt, /colink_suggest_card/)
 
   const currentBatch = JSON.parse(readFileSync(
     join(current.baseDir, '.aa-v2', 'current-batch.json'),
     'utf8',
   ))
   assert.equal(currentBatch.replyToolEnabled, false)
+  assert.equal(currentBatch.suggestionsEnabled, true)
   assert.equal(currentBatch.events[0].replyAllowed, false)
   const targetPath = join(
     current.baseDir,

@@ -48,6 +48,10 @@ function isDuplicateToolError(error) {
 }
 
 function isReplyToolAllowed(binding) {
+  return binding?.replyToolEnabled !== false || binding?.suggestionsEnabled === true
+}
+
+function isDraftToolAllowed(binding) {
   return binding?.replyToolEnabled !== false
 }
 
@@ -131,7 +135,7 @@ export function apply(ctx) {
         agentCtx.tools.register(
           definition,
           definition.name === 'worker_reply_draft'
-            ? { when: () => isReplyToolAllowed(binding) }
+            ? { when: () => isDraftToolAllowed(binding) }
             : undefined,
         )
       } catch (error) {

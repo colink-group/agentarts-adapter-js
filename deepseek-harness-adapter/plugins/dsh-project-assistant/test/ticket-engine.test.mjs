@@ -277,7 +277,7 @@ test('smart reply mode lets the Router judge messages that @ someone else', asyn
   }
 })
 
-test('channel-only batch carries no reply grant and Workers are steered to suggestion cards', async () => {
+test('channel-only batch carries no reply grant and Workers report internally when suggestions are off', async () => {
   const { dir, event } = setupBatch({
     eventType: 'channel',
     eventTypeLabel: '普通消息',
@@ -293,9 +293,10 @@ test('channel-only batch carries no reply grant and Workers are steered to sugge
       projectContext(event),
     )
     assert.equal(delegate.next.context.replyToolEnabled, false)
-    assert.match(delegate.next.prompt, /本批没有原生 reply（发言）工具/)
-    assert.match(delegate.next.prompt, /colink_suggest_card/)
-    assert.doesNotMatch(delegate.next.prompt, /Worker 直接回复/)
+    assert.equal(delegate.next.context.suggestionsEnabled, false)
+    assert.match(delegate.next.prompt, /本批没有 reply 工具，也没有启用建议卡片/)
+    assert.match(delegate.next.prompt, /可提交建议卡片（reply 工具 suggestion 形态）：否/)
+    assert.doesNotMatch(delegate.next.prompt, /colink_suggest_card/)
 
     const accept = await engine.call(
       'router_decide',
@@ -303,10 +304,58 @@ test('channel-only batch carries no reply grant and Workers are steered to sugge
       delegate.next.context,
     )
     assert.equal(accept.next.context.replyToolEnabled, false)
+    assert.equal(accept.next.context.suggestionsEnabled, false)
     assert.equal(accept.next.context.replyAllowed, false)
-    assert.match(accept.next.prompt, /本批没有发言工具/)
-    assert.match(accept.next.prompt, /colink_suggest_card/)
-    assert.match(accept.next.prompt, /不能调用 reply/)
+    assert.match(accept.next.prompt, /本批没有发言工具，也没有启用建议卡片/)
+    assert.doesNotMatch(accept.next.prompt, /colink_suggest_card/)
+    assert.doesNotMatch(accept.next.prompt, /最终回复由本 Worker 用 reply 发送/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('channel-only batch with suggestions enabled uses the fixed reply suggestion shape', async () => {
+  const { dir, event } = setupBatch({
+    eventType: 'channel',
+    eventTypeLabel: '普通消息',
+    addressed: false,
+    replyAllowed: false,
+    text: '想写个简略的计算器',
+    mentions: {
+      version: 1,
+      items: [{
+        label: '果办 OfficeAce',
+        target: { type: 'app', installationId: 'app-1' },
+      }],
+    },
+  }, { replyMode: 'smart', replyToolEnabled: false, suggestionsEnabled: true })
+  try {
+    const engine = engineFor(dir)
+    const delegate = await engine.call(
+      'router_decide',
+      { kind: 'delegate', channelId: 'channel-1' },
+      projectContext(event),
+    )
+    assert.equal(delegate.next.context.replyToolEnabled, false)
+    assert.equal(delegate.next.context.suggestionsEnabled, true)
+    assert.match(delegate.next.prompt, /本批不允许直接发言/)
+    assert.match(delegate.next.prompt, /suggestion 形态提交建议卡片/)
+    assert.match(delegate.next.prompt, /可提交建议卡片（reply 工具 suggestion 形态）：是/)
+    assert.match(delegate.next.prompt, /结构化点名（可用于 suggestion\.mention）：@果办 OfficeAce → app:app-1/)
+    assert.doesNotMatch(delegate.next.prompt, /colink_suggest_card/)
+
+    const accept = await engine.call(
+      'router_decide',
+      { kind: 'accept', title: '写个简略计算器', scope: '只提出建议' },
+      delegate.next.context,
+    )
+    assert.equal(accept.next.context.replyToolEnabled, false)
+    assert.equal(accept.next.context.suggestionsEnabled, true)
+    assert.equal(accept.next.context.replyAllowed, false)
+    assert.match(accept.next.prompt, /本批不允许直接发言/)
+    assert.match(accept.next.prompt, /请使用 reply 的 suggestion 形态提交建议卡片/)
+    assert.match(accept.next.prompt, /建议卡片也走固定的 reply 工具/)
+    assert.doesNotMatch(accept.next.prompt, /colink_suggest_card/)
     assert.doesNotMatch(accept.next.prompt, /最终回复由本 Worker 用 reply 发送/)
   } finally {
     rmSync(dir, { recursive: true, force: true })

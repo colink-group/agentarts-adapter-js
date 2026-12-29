@@ -120,7 +120,7 @@ test('drafts refuse events that are only allowed to suggest cards', async () => 
     .find((tool) => tool.name === 'worker_reply_draft')
   await assert.rejects(
     () => draft.execute({ text: 'hi' }, {}),
-    /只能使用建议卡片/,
+    /只能使用 reply 的 suggestion 形态提交建议卡片/,
   )
   assert.equal(bridge.calls.length, 0)
 })

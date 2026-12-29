@@ -250,7 +250,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
         const binding = recordOf(getContext())
         requireTicket(binding, 'worker_reply_draft')
         if (binding.replyAllowed === false) {
-          throw new Error('这条事件不是明确点名灵犀的用户消息，不能写草稿；只能使用建议卡片')
+          throw new Error('这条事件不是明确点名灵犀的用户消息，不能写草稿；只能使用 reply 的 suggestion 形态提交建议卡片')
         }
         if (binding.senderIsBot === true) {
           throw new Error('这条工单由机器人触发，不能冒用机器人身份写草稿')

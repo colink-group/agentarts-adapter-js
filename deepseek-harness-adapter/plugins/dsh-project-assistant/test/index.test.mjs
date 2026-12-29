@@ -412,14 +412,27 @@ test('only Worker sessions receive the final reply tool', () => {
   assert.equal(options.when(), true)
   binding.replyToolEnabled = undefined
   assert.equal(options.when(), true)
+  binding.replyToolEnabled = false
+  binding.suggestionsEnabled = true
+  assert.equal(options.when(), true)
+  binding.suggestionsEnabled = false
+  assert.equal(options.when(), false)
 })
 
 test('router prompts forbid reply and the Worker prompt requires it', () => {
   assert.match(rolePrompt('worker', {}), /最终回复必须用 reply 发送/)
   const suggestionOnly = rolePrompt('worker', { replyToolEnabled: false })
-  assert.match(suggestionOnly, /本批没有发言工具/)
-  assert.match(suggestionOnly, /colink_suggest_card/)
+  assert.match(suggestionOnly, /本批没有发言工具，也没有启用建议卡片/)
+  assert.doesNotMatch(suggestionOnly, /colink_suggest_card/)
   assert.doesNotMatch(suggestionOnly, /最终回复必须用 reply 发送/)
+  const suggestionEnabled = rolePrompt('worker', {
+    replyToolEnabled: false,
+    suggestionsEnabled: true,
+  })
+  assert.match(suggestionEnabled, /本批不允许直接发言/)
+  assert.match(suggestionEnabled, /reply 的 suggestion 形态提交建议卡片/)
+  assert.doesNotMatch(suggestionEnabled, /colink_suggest_card/)
+  assert.doesNotMatch(suggestionEnabled, /最终回复必须用 reply 发送/)
   for (const binding of [{ route: 'project' }, { route: 'channel' }]) {
     const prompt = rolePrompt('router', binding)
     assert.match(prompt, /不要调用 reply/)

@@ -76,23 +76,29 @@ message is controlled by the current batch's `replyMode` and the project-level
   platform @ or text “灵犀”/“项目助手” is required, and a message that @s another
   person is rejected.
 
-CCE also sends `replyToolEnabled` at batch level and `replyAllowed` on each
-event. `user_message_received` and Timer events are allowed; ordinary
-`channel_message_received` events are not. When the batch says
-`replyToolEnabled=false`, the Worker's `reply` and `worker_reply_draft` tools
-are excluded by DSH's per-step `when` condition, and the prompts steer it to
-`colink_suggest_card` instead. A mixed batch keeps the tool for its explicit
-user event but the `reply` tool and draft tool still reject `replyAllowed=false`
-events. Old CCE batches without these fields keep the previous allow behavior.
+CCE also sends `replyToolEnabled` and `suggestionsEnabled` at batch level and
+`replyAllowed` on each event. `user_message_received` and Timer events are
+allowed to reply directly; ordinary `channel_message_received` events are not.
+When `replyToolEnabled=false` but `suggestionsEnabled=true`, the Worker still
+receives the `reply` tool and uses its `suggestion` shape to submit a
+recommendation card; the same tool's `message` shape rejects that batch.
+`worker_reply_draft` remains excluded when the batch has no direct-reply grant.
+When both flags are false the Worker has no reply tool and only completes its
+internal report. A mixed batch keeps the tool for its explicit user event but
+the `message` shape still rejects `replyAllowed=false` events. Old CCE batches
+without these fields keep the previous allow behavior; the new
+`suggestionsEnabled` capability defaults to false when CCE does not send it.
 
 When a chat/explanation/Q&A/advice is accepted and the event allows reply, the
 Worker replies with `reply` and must not write a `worker_reply_draft` just
 because it is conversational. If the event is suggestion-only, the Worker must
-not call `reply` or `worker_reply_draft`; it uses `colink_suggest_card` when
-available. Router sessions must not ignore an accepted chat on the ground that
-no CodeArts/OfficeAce execution is needed or that “灵犀 will reply directly” —
-in v2 only the Worker can send the final reply, and only when its batch/event
-grant allows it.
+not send a direct `message` or write a `worker_reply_draft`; it uses the
+`suggestion` shape of the same `reply` tool. The suggestion card goes through
+CCE's reply endpoint and Outbox; there is no separate recommendation-card MCP
+tool. Router sessions must not ignore an accepted chat on the ground that no
+CodeArts/OfficeAce execution is needed or that “灵犀 will reply directly” — in
+v2 only the Worker can send the final reply or suggestion card, and only when
+its batch/event grant allows it.
 
 Internal router sessions:
 
@@ -106,9 +112,9 @@ Internal worker sessions:
 
 | Tool | Purpose |
 | --- | --- |
-| `reply` | Send the final CoLink reply for a source event. Only Worker sessions receive it, and only while the current batch's `replyToolEnabled` is true; `replyAllowed=false` events are rejected. |
+| `reply` | Send the final CoLink reply (`message`) or submit a suggestion card (`suggestion`) for a source event. Only Worker sessions receive it. Direct `message` requires the batch's `replyToolEnabled` and the event's `replyAllowed`; `suggestion` requires the batch's `suggestionsEnabled`. Both shapes go through CCE's reply endpoint and Outbox. |
 | `worker_report` | Report `progress` / `waiting` / `ready` / `blocked` / `failed` / `dropped`. The summary is the work-session summary shown to the channel Router and page. |
-| `worker_reply_draft` | Ask CCE to create a draft in the triggerer's name. Hidden when the batch has no reply grant; rejects `replyAllowed=false` events. The plugin never confirms or sends it. |
+| `worker_reply_draft` | Ask CCE to create a draft in the triggerer's name. Hidden when the batch has no direct-reply grant; rejects `replyAllowed=false` events. The plugin never confirms or sends it. |
 | `worker_remember` | Ask CCE to store a reusable project/ticket fact. |
 | `worker_handback` | Hand the ticket back to CCE. |
 | `agent_message` | Submit an internal agent-message to the channel Router. The Router is woken in an internal turn; it never makes this message user-visible. |
