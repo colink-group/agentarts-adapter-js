@@ -490,7 +490,7 @@ function workerPrompt(event, ticket, batchId, channelPrompt = '', options = {}) 
       ? [
           '2. 用 reply 发送最终回复；sourceEventId 用本次事件，message 是发给提问者的正文。',
           ...(suggestionsEnabled
-            ? ['如果这条事件更适合只给建议、不需要直接发言，也可以用 reply 的 suggestion 形态提交建议卡片；不要把直接回复伪装成建议卡片。']
+            ? ['如果这条事件更适合只给建议、不需要直接发言，也可以用 reply 的 suggestion 形态提交建议卡片：items 是点击后填入输入框的详细文本，summaries 是气泡摘要，与 items 一一对应，每条摘要最多 24 字；不要把直接回复伪装成建议卡片。']
             : []),
           '3. 只有这张工单确实需要码道 CodeArts 或果办 OfficeAce 执行具体工作时，才用 worker_reply_draft 以触发者本人名义写一条待本人确认的草稿；正文要回应上面的消息，简洁中文，不超过 100 词。只是聊天、解释、问答、给建议等不需要执行方干活的，不要写草稿，直接回复已经足够。',
           workerReplyModeLine(replyMode),
@@ -498,7 +498,7 @@ function workerPrompt(event, ticket, batchId, channelPrompt = '', options = {}) 
         ]
       : suggestionsEnabled
         ? [
-            '2. 本批不允许直接发言（或这条事件不是明确点名灵犀的用户消息）：不要调用 reply 的 message 形态，也不要调用 worker_reply_draft 或发送频道消息。请使用 reply 的 suggestion 形态提交建议卡片：{sourceEventId, suggestion:{items:[...], mention?:{label,target}}}；items 1-3 条、每条最多 500 字；候选文本包含 @名称 时传结构化 mention，可从上面事件块的结构化点名复制。没有合适建议时只完成内部报告。',
+            '2. 本批不允许直接发言（或这条事件不是明确点名灵犀的用户消息）：不要调用 reply 的 message 形态，也不要调用 worker_reply_draft 或发送频道消息。请使用 reply 的 suggestion 形态提交建议卡片：{sourceEventId, suggestion:{items:[详细文本...], summaries:[气泡摘要...], mention?:{label,target}}}；items 1-3 条、每条最多 500 字，点击对应气泡后填入输入框；summaries 必须与 items 一一对应，每条 1-24 字，过长会报错给 agent、不会自动截断；候选文本包含 @名称 时传结构化 mention，可从上面事件块的结构化点名复制。没有合适建议时只完成内部报告。',
             '3. 用 worker_report(state="ready", summary=...) 报告完成；worker_report 的 summary 要说明这个工作会话负责什么任务，供频道 Router 下次选择已有工作会话。',
           ]
         : [
@@ -533,7 +533,7 @@ export function timerWorkerPrompt(events, ticket, batchId, channelPrompt = '', o
   const visibleReplyLine = replyToolEnabled
     ? '2. 某个定时事件需要给用户可见回复时，用 reply，sourceEventId 用该事件块的 sourceEventId；不需要时不要发消息。'
     : suggestionsEnabled
-      ? '2. 某个定时事件需要给用户可见回复时，本批不允许直接发言，只能用 reply 的 suggestion 形态提交建议卡片，sourceEventId 用该事件块的 sourceEventId；不需要时不要发消息。'
+      ? '2. 某个定时事件需要给用户可见回复时，本批不允许直接发言，只能用 reply 的 suggestion 形态提交建议卡片：items 是点击后填入输入框的详细文本，summaries 是气泡摘要且与 items 一一对应（每条最多 24 字），sourceEventId 用该事件块的 sourceEventId；不需要时不要发消息。'
       : '2. 本批没有对外回复或建议卡片能力，不要发送消息或提交建议卡片。'
   return [
     '【灵犀 · 工作会话定时唤醒】',

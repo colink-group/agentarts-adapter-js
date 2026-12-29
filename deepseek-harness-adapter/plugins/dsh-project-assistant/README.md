@@ -100,6 +100,15 @@ CodeArts/OfficeAce execution is needed or that “灵犀 will reply directly” 
 v2 only the Worker can send the final reply or suggestion card, and only when
 its batch/event grant allows it.
 
+Every suggestion carries two parallel texts per candidate: `items` is the full
+detail inserted into the composer after the user clicks the bubble, and
+`summaries` is the short text displayed in the bubble. `summaries` must have the
+same length and order as `items`, and each summary is limited to 24 Unicode
+code points. An overlong summary is rejected with a validation error back to
+the model; it is never silently truncated. Legacy CCE payloads without
+summaries remain accepted by CCE/CoLink, while the plugin tool requires
+summaries for new calls.
+
 Internal router sessions:
 
 | Tool | Purpose |
@@ -112,7 +121,7 @@ Internal worker sessions:
 
 | Tool | Purpose |
 | --- | --- |
-| `reply` | Send the final CoLink reply (`message`) or submit a suggestion card (`suggestion`) for a source event. Only Worker sessions receive it. Direct `message` requires the batch's `replyToolEnabled` and the event's `replyAllowed`; `suggestion` requires the batch's `suggestionsEnabled`. Both shapes go through CCE's reply endpoint and Outbox. |
+| `reply` | Send the final CoLink reply (`message`) or submit a suggestion card (`suggestion`) for a source event. Only Worker sessions receive it. Direct `message` requires the batch's `replyToolEnabled` and the event's `replyAllowed`; `suggestion` requires the batch's `suggestionsEnabled` and must pair each `items` detail with a 1–24 character display summary in `summaries`. Both shapes go through CCE's reply endpoint and Outbox. |
 | `worker_report` | Report `progress` / `waiting` / `ready` / `blocked` / `failed` / `dropped`. The summary is the work-session summary shown to the channel Router and page. |
 | `worker_reply_draft` | Ask CCE to create a draft in the triggerer's name. Hidden when the batch has no direct-reply grant; rejects `replyAllowed=false` events. The plugin never confirms or sends it. |
 | `worker_remember` | Ask CCE to store a reusable project/ticket fact. |

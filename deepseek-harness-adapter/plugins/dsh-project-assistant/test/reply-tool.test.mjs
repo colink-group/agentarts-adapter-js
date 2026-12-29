@@ -123,6 +123,7 @@ test('reply posts a suggestion card through the same endpoint and carries its me
       sourceEventId: 'event-channel',
       suggestion: {
         items: ['@果办 OfficeAce 帮我看一下'],
+        summaries: ['请果办看一下'],
         mention: { label: '果办 OfficeAce', target: { type: 'app', installationId: 'app-1' } },
       },
     }, {})
@@ -135,6 +136,7 @@ test('reply posts a suggestion card through the same endpoint and carries its me
         type: 'colink.suggest_card',
         payload: {
           items: ['@果办 OfficeAce 帮我看一下'],
+          summaries: ['请果办看一下'],
           mention: { label: '果办 OfficeAce', target: { type: 'app', installationId: 'app-1' } },
         },
       }],
@@ -164,16 +166,42 @@ test('reply validates suggestion grants and shape before sending', async () => {
         sourceEventId: 'event-channel',
         suggestion: {
           items: ['a'],
+          summaries: ['摘要'],
           mention: { label: 'x', target: { type: 'user', userId: 'bad id' } },
         },
       }, {}),
       /suggestion.mention.target/,
     )
     await assert.rejects(
+      () => tool.execute({ sourceEventId: 'event-channel', suggestion: { items: ['a'] } }, {}),
+      /suggestion.summaries 必须是与 items 一一对应/,
+    )
+    await assert.rejects(
+      () => tool.execute({
+        sourceEventId: 'event-channel',
+        suggestion: { items: ['a'], summaries: ['摘要一', '摘要二'] },
+      }, {}),
+      /suggestion.summaries 必须是与 items 一一对应/,
+    )
+    await assert.rejects(
+      () => tool.execute({
+        sourceEventId: 'event-channel',
+        suggestion: { items: ['a'], summaries: [' '] },
+      }, {}),
+      /suggestion.summaries 每条都必须是非空文本/,
+    )
+    await assert.rejects(
+      () => tool.execute({
+        sourceEventId: 'event-channel',
+        suggestion: { items: ['a'], summaries: ['字'.repeat(25)] },
+      }, {}),
+      /suggestion.summaries 每条最多 24 字/,
+    )
+    await assert.rejects(
       () => tool.execute({
         sourceEventId: 'event-channel',
         message: 'direct',
-        suggestion: { items: ['card'] },
+        suggestion: { items: ['card'], summaries: ['卡片'] },
       }, {}),
       /只能二选一/,
     )

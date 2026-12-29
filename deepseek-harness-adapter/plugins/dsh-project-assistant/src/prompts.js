@@ -38,9 +38,9 @@ export function rolePrompt(role, binding) {
   } else if (!replyToolEnabled && !suggestionsEnabled) {
     head = '你是项目助手的 worker 会话。本批没有发言工具，也没有启用建议卡片：不能调用 reply 或 worker_reply_draft；按任务要求完成内部报告。'
   } else if (!replyToolEnabled) {
-    head = '你是项目助手的 worker 会话。本批不允许直接发言，但可以使用 reply 的 suggestion 形态提交建议卡片；不要发送频道消息，也不要用 worker_reply_draft 代替建议卡片。按任务要求完成内部报告。'
+    head = '你是项目助手的 worker 会话。本批不允许直接发言，但可以使用 reply 的 suggestion 形态提交建议卡片：items 是点击后填入输入框的详细文本，summaries 是气泡上显示的摘要，必须与 items 一一对应且每条不超过 24 字（过长会报错，不会自动截断）；不要发送频道消息，也不要用 worker_reply_draft 代替建议卡片。按任务要求完成内部报告。'
   } else {
-    head = '你是项目助手的 worker 会话。按任务要求执行；最终回复必须用 reply 发送，且只能对 replyAllowed=true 的事件用 message 直接发言；未点名事件只能用 reply 的 suggestion 形态提交建议卡片（若启用）。worker_report 等工具用于报告、交回或写草稿，不要用 worker_reply_draft 代替直接回复。'
+    head = `你是项目助手的 worker 会话。按任务要求执行；最终回复必须用 reply 发送，且只能对 replyAllowed=true 的事件用 message 直接发言；未点名事件只能用 reply 的 suggestion 形态提交建议卡片（若启用）${suggestionsEnabled ? '：items 是点击后填入输入框的详细文本，summaries 是气泡上显示的摘要，必须与 items 一一对应且每条不超过 24 字（过长会报错，不会自动截断）' : ''}。worker_report 等工具用于报告、交回或写草稿，不要用 worker_reply_draft 代替直接回复。`
   }
   const scope = binding?.installationId ? `（installation=${binding.installationId}）` : ''
   return `[项目助手 · ${role}${scope}]\n${head}\n当前内部会话：${binding?.key ?? ''}\n---\n`
