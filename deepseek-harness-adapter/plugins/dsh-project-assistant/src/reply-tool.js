@@ -17,6 +17,7 @@ import { jsonTool, requireText, textOf } from './tools.js'
 import { V2_REPLY_TOOL_NAME, V2_STATE_DIR } from './v2-config.js'
 
 const MENTION_ID = /^[A-Za-z0-9_-]{1,36}$/
+const MAX_SUMMARY_LENGTH = 24
 
 function recordOf(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -69,8 +70,8 @@ function parseMention(value) {
 
 function parseSuggestion(value) {
   const raw = recordOf(value)
-  if (!hasOnlyKeys(raw, ['items', 'mention'])) {
-    throw new Error('suggestion 只能包含 items 和 mention')
+  if (!hasOnlyKeys(raw, ['items', 'summaries', 'mention'])) {
+    throw new Error('suggestion 只能包含 items、summaries 和 mention')
   }
   if (!Array.isArray(raw.items) || raw.items.length < 1 || raw.items.length > 3) {
     throw new Error('suggestion.items 必须是 1–3 条推荐发言')
@@ -85,10 +86,22 @@ function parseSuggestion(value) {
   if (new Set(items).size !== items.length) {
     throw new Error('suggestion.items 不能重复')
   }
+  if (!Array.isArray(raw.summaries) || raw.summaries.length !== items.length) {
+    throw new Error('suggestion.summaries 必须是与 items 一一对应的 1–3 条摘要')
+  }
+  const summaries = raw.summaries.map((summary) => (typeof summary === 'string' ? summary.trim() : ''))
+  if (summaries.some((summary) => !summary)) {
+    throw new Error('suggestion.summaries 每条都必须是非空文本')
+  }
+  if (summaries.some((summary) => Array.from(summary).length > MAX_SUMMARY_LENGTH)) {
+    throw new Error(
+      `suggestion.summaries 每条最多 ${MAX_SUMMARY_LENGTH} 字；摘要过长不会截断，请缩短摘要，详细文本仍放在 suggestion.items`,
+    )
+  }
   const mention = raw.mention === undefined || raw.mention === null
     ? undefined
     : parseMention(raw.mention)
-  return { items, ...(mention ? { mention } : {}) }
+  return { items, summaries, ...(mention ? { mention } : {}) }
 }
 
 function eventTargetPath(baseDir, sourceEventId) {
@@ -131,7 +144,7 @@ export function createReplyTool({
   return jsonTool({
     name: V2_REPLY_TOOL_NAME,
     description:
-      'Worker 的最终回复工具：直接发言用 message；建议卡片用 suggestion。两种形态都经 CCE 的 reply 接口进入 Outbox，建议卡片不是独立的 MCP 工具。sourceEventId 必须是本批次事件里的 ID；message 只在当前批次允许直接发言且该事件明确点名灵犀时可用；suggestion 只在当前批次启用建议卡片时可用。from 由 AA 服务端注入，不要自行填写；每个 sourceEventId 只允许一条最终 reply。',
+      'Worker 的最终回复工具：直接发言用 message；建议卡片用 suggestion。两种形态都经 CCE 的 reply 接口进入 Outbox，建议卡片不是独立的 MCP 工具。sourceEventId 必须是本批次事件里的 ID；message 只在当前批次允许直接发言且该事件明确点名灵犀时可用；suggestion 只在当前批次启用建议卡片时可用：items 是点击后填入输入框的详细文本（1–3 条，每条 1–500 字），summaries 是气泡上显示的摘要（与 items 一一对应，每条 1–24 字，过长会报错而不是截断）。from 由 AA 服务端注入，不要自行填写；每个 sourceEventId 只允许一条最终 reply。',
     parameters: {
       type: 'object',
       properties: {
@@ -139,14 +152,21 @@ export function createReplyTool({
         message: { type: 'string', description: '要直接发出的最终回复正文；与 suggestion 二选一' },
         suggestion: {
           type: 'object',
-          description: '建议卡片内容；与 message 二选一，只更新目标用户输入框上方的卡片，不发送消息',
+          description: '建议卡片内容；与 message 二选一，只更新目标用户输入框上方的卡片，不发送消息。items 是完整详细文本，summaries 是气泡摘要，二者一一对应。',
           properties: {
             items: {
               type: 'array',
               minItems: 1,
               maxItems: 3,
               items: { type: 'string', minLength: 1, maxLength: 500 },
-              description: '1–3 条推荐发言，每条 1–500 字',
+              description: '1–3 条推荐发言的完整详细文本，每条 1–500 字；点击对应气泡后填入输入框',
+            },
+            summaries: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 3,
+              items: { type: 'string', minLength: 1, maxLength: 24 },
+              description: '与 items 一一对应的气泡摘要，每条 1–24 字；过长会报错，不会自动截断',
             },
             mention: {
               type: 'object',
@@ -167,7 +187,7 @@ export function createReplyTool({
               required: ['label', 'target'],
             },
           },
-          required: ['items'],
+          required: ['items', 'summaries'],
         },
       },
       required: ['sourceEventId'],
@@ -232,6 +252,7 @@ export function createReplyTool({
                   type: 'colink.suggest_card',
                   payload: {
                     items: suggestion.items,
+                    summaries: suggestion.summaries,
                     ...(suggestion.mention ? { mention: suggestion.mention } : {}),
                   },
                 }],
