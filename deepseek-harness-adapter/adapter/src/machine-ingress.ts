@@ -465,10 +465,10 @@ function batchQuery(batch: MachineBatch): string {
     const replyModeLine = replyMode === 'smart'
         ? '本批回复模式为智能回复（smart）：按项目频道提示词判断是否需要回复；未点名但相关的内容也可以交给 Worker 直接回复或提交建议卡片。'
         : replyMode === 'mention'
-            ? '本批回复模式为仅 @ 回复（mention）：只有平台直接点名灵犀（addressed=true）的消息才交给 Worker；其他消息必须 ignore/stop。'
+            ? '本批回复模式为仅 @ 回复（mention）：只有平台直接点名 Linky（addressed=true）的消息才交给 Worker；其他消息必须 ignore/stop。'
             : [
-                '本批未携带回复模式（旧批次兼容）：只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才把需要回复的消息交给 Worker 直接回复；明确点名灵犀的聊天/问答/解释/给建议也要交给 Worker，即使不需要码道/果办执行，也不能以“应由灵犀直接回复”为由 ignore。',
-                '消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop，不得 delegate/accept 或回复。',
+                '本批未携带回复模式（旧批次兼容）：只有平台直接点名 Linky（addressed=true），或消息正文明确点名“Linky”或“项目助手”时，才把需要回复的消息交给 Worker 直接回复；明确点名 Linky 的聊天/问答/解释/给建议也要交给 Worker，即使不需要码道/果办执行，也不能以“应由 Linky 直接回复”为由 ignore。',
+                '消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名 Linky 或项目助手，或只是没有点名 Linky 的群聊/提问/请求，必须 ignore 或 stop，不得 delegate/accept 或回复。',
             ].join('\n')
     const suggestionsEnabled = batch.suggestionsEnabled === true
     const replyToolLine = batch.replyToolEnabled === false

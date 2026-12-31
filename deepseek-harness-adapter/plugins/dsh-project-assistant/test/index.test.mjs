@@ -148,7 +148,7 @@ test('v2 mode registers project-router tools without reply on external sessions'
     assert.match(external.sections[0].text, /smart（智能回复）/)
     assert.match(external.sections[0].text, /mention（仅 @）/)
     assert.doesNotMatch(external.sections[0].text, /@ 的是其他人/)
-    assert.doesNotMatch(external.sections[0].text, /明确点名灵犀的聊天/)
+    assert.doesNotMatch(external.sections[0].text, /明确点名 Linky 的聊天/)
     assert.doesNotMatch(external.sections[0].text, /调用 reply 发送最终回复/)
     assert.doesNotMatch(external.sections[0].text, /project_assistant_dispatch/)
   } finally {

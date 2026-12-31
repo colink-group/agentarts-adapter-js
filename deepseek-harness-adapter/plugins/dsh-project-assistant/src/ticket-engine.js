@@ -100,15 +100,17 @@ function assertReplyTarget(event, kind, replyMode) {
   const addressed = event?.addressed === true || event?.eventType === 'platform'
   if (addressed) return
   if (replyMode === 'mention') {
-    throw new Error('仅 @ 回复模式：只有平台直接点名灵犀的消息才能接受或 delegate，请 ignore 或 stop')
+    throw new Error('仅 @ 回复模式：只有平台直接点名 Linky 的消息才能接受或 delegate，请 ignore 或 stop')
   }
   const text = textOf(event?.text)
-  const named = text.includes('灵犀') || text.includes('项目助手')
+  // Accept the new product name (case-insensitively) and keep the legacy names
+  // so old channel messages and un-upgraded callers keep their existing guard.
+  const named = /linky/i.test(text) || text.includes('项目助手') || text.includes('灵犀')
   if (mentionItemsOf(event).length > 0) {
-    throw new Error('消息 @ 的是其他人，没有点名灵犀；不能接受或 delegate，请 ignore 或 stop')
+    throw new Error('消息 @ 的是其他人，没有点名 Linky；不能接受或 delegate，请 ignore 或 stop')
   }
   if (!named) {
-    throw new Error('消息没有点名灵犀或项目助手；不能接受或 delegate，请 ignore 或 stop')
+    throw new Error('消息没有点名 Linky 或项目助手；不能接受或 delegate，请 ignore 或 stop')
   }
 }
 
@@ -279,7 +281,7 @@ function channelPromptBlock(channelPrompt) {
   if (!prompt) return []
   return [
     '',
-    '项目级频道提示词（项目级一份，所有频道共用；在回复模式约束内说明灵犀应关注项目和频道的哪些内容，必须遵守）：',
+    '项目级频道提示词（项目级一份，所有频道共用；在回复模式约束内说明 Linky 应关注项目和频道的哪些内容，必须遵守）：',
     prompt,
   ]
 }
@@ -314,12 +316,12 @@ function channelReplyModeLines(replyMode, replyToolEnabled = true, suggestionsEn
   }
   if (replyMode === 'mention') {
     return [
-      '- 本批回复模式为仅 @ 回复（mention）：只有平台直接点名灵犀（addressed=true）的消息才能 accept；其他消息必须 ignore 或 stop。',
+      '- 本批回复模式为仅 @ 回复（mention）：只有平台直接点名 Linky（addressed=true）的消息才能 accept；其他消息必须 ignore 或 stop。',
     ]
   }
   return [
-    '- 只有平台直接点名灵犀（addressed=true），或消息正文明确点名“灵犀”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名灵犀的聊天/解释/问答/给建议也要交给 Worker，Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由灵犀直接回复”为由 ignore。',
-    '- 如果消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名灵犀或项目助手，或只是没有点名灵犀的群聊/提问/请求，必须 ignore 或 stop；不要因为它是聊天、问答、解释、建议或请求就接单。',
+    '- 只有平台直接点名 Linky（addressed=true），或消息正文明确点名“Linky”或“项目助手”时，才 accept 交给 Worker 直接回复；明确点名 Linky 的聊天/解释/问答/给建议也要交给 Worker，Worker 会用 reply 发消息，不需要写草稿。不得以“只是聊天/问答”“无需码道/果办执行”“应由 Linky 直接回复”为由 ignore。',
+    '- 如果消息 @ 的是其他人（例如“@陆正阳 看看呢”）、正文没有点名 Linky 或项目助手，或只是没有点名 Linky 的群聊/提问/请求，必须 ignore 或 stop；不要因为它是聊天、问答、解释、建议或请求就接单。',
   ]
 }
 
@@ -337,16 +339,20 @@ function replyToolLines(replyToolEnabled, event, suggestionsEnabled = false) {
   if (event?.replyAllowed === false) {
     if (suggestionsEnabled) {
       return [
-        '- 这条事件不是明确点名灵犀的用户消息（replyAllowed=false）：即使本批其他事件有发言工具，也不得用 reply 的 message 直接回复；Worker 可以用 reply 的 suggestion 形态提交建议卡片。',
+        '- 这条事件不是明确点名 Linky 的用户消息（replyAllowed=false）：即使本批其他事件有发言工具，也不得用 reply 的 message 直接回复；Worker 可以用 reply 的 suggestion 形态提交建议卡片。',
       ]
     }
     return [
-      '- 这条事件不是明确点名灵犀的用户消息（replyAllowed=false）：即使本批其他事件有发言工具，也不得用 reply 回复这条事件；本批没有启用建议卡片，Worker 只能内部处理。',
+      '- 这条事件不是明确点名 Linky 的用户消息（replyAllowed=false）：即使本批其他事件有发言工具，也不得用 reply 回复这条事件；本批没有启用建议卡片，Worker 只能内部处理。',
     ]
   }
   return [
-    `- 本批 Worker 有发言工具；只有明确点名灵犀的用户消息（replyAllowed=true）可以用 message 直接回复，普通频道消息（replyAllowed=false）${suggestionsEnabled ? '只能通过 suggestion 形态提交建议卡片' : '不能回复，本批也没有启用建议卡片'}。`,
+    `- 本批 Worker 有发言工具；只有明确点名 Linky 的用户消息（replyAllowed=true）可以用 message 直接回复，普通频道消息（replyAllowed=false）${suggestionsEnabled ? '只能通过 suggestion 形态提交建议卡片' : '不能回复，本批也没有启用建议卡片'}。`,
   ]
+}
+
+function suggestionRecipientsLine() {
+  return '建议卡片的收件人由 Linky 自己判断：先用 colink_read_topic、colink_read_channel 或 colink_list_members 读取话题参与者和消息作者，筛出与本次事项相关的人类参与者，把他们的 CoLink 用户 ID 放进 reply 的 suggestion.recipients（1–50 个，去重）；只发给确实需要收到的人，不要发给机器人、Linky 自己或无关成员。不传 recipients 时只发给来源发送者。'
 }
 
 function workerReplyModeLine(replyMode) {
@@ -354,9 +360,9 @@ function workerReplyModeLine(replyMode) {
     return '4. 这张工单已由 Router 按智能回复模式接受；按工单要求用 reply 回复，不需要再判断是否点名。'
   }
   if (replyMode === 'mention') {
-    return '4. 仅 @ 回复模式：只有平台直接点名灵犀（addressed=true）的消息才用 reply 回复；否则用 worker_report(state="dropped", summary="消息未发给灵犀") 结束。'
+    return '4. 仅 @ 回复模式：只有平台直接点名 Linky（addressed=true）的消息才用 reply 回复；否则用 worker_report(state="dropped", summary="消息未发给 Linky") 结束。'
   }
-  return '4. 只有平台直接点名灵犀，或消息正文明确点名“灵犀”或“项目助手”时，才用 reply 回复。若发现原消息 @ 的是其他人、正文没有点名灵犀或项目助手，不要调用 reply，用 worker_report(state="dropped", summary="消息未发给灵犀") 结束。'
+  return '4. 只有平台直接点名 Linky，或消息正文明确点名“Linky”或“项目助手”时，才用 reply 回复。若发现原消息 @ 的是其他人、正文没有点名 Linky 或项目助手，不要调用 reply，用 worker_report(state="dropped", summary="消息未发给 Linky") 结束。'
 }
 
 function eventBlock(event, batchId, suggestionsEnabled = false) {
@@ -387,7 +393,7 @@ function eventBlock(event, batchId, suggestionsEnabled = false) {
     `源事件 ID：${textOf(event.sourceEventId)}`,
     `批次 ID：${batchId ?? '（未提供）'}`,
     `事件类型：${eventType === 'platform' ? '@类事件（platform）' : '普通消息事件（channel）'}`,
-    `平台直接点名灵犀：${event.addressed === true || event.eventType === 'platform' ? '是' : '否'}`,
+    `平台直接点名 Linky：${event.addressed === true || event.eventType === 'platform' ? '是' : '否'}`,
     `可发言（reply 工具）：${event.replyAllowed === false ? (suggestionsEnabled ? '否（只能用 suggestion 形态提交建议卡片）' : '否') : '是'}`,
     `可提交建议卡片（reply 工具 suggestion 形态）：${suggestionsEnabled ? '是' : '否'}`,
     ...mentionBlock(event),
@@ -406,7 +412,7 @@ function channelRouterPrompt(event, batchId, rules = [], options = {}) {
   const replyToolEnabled = options.replyToolEnabled !== false
   const suggestionsEnabled = options.suggestionsEnabled === true
   const lines = [
-    '【灵犀 · 频道级 router 任务】',
+    '【Linky · 频道级 router 任务】',
     eventBlock(event, batchId, suggestionsEnabled),
     '',
     '这是项目助手从项目级 router 或 CCE 直接投递来的频道事件。请只处理这一条：',
@@ -439,7 +445,7 @@ export function channelRouterPromptBatch(events, batchId, rules = [], options = 
   const suggestionsEnabled = options.suggestionsEnabled === true
   const blocks = events.map((event) => eventBlock(event, batchId, suggestionsEnabled)).join('\n\n---\n\n')
   const lines = [
-    '【灵犀 · 频道级 router 批量任务】',
+    '【Linky · 频道级 router 批量任务】',
     `本批共有 ${events.length} 条事件，全部属于同一频道。请逐条处理，每条事件分别调用一次 router_decide，并传对应的 sourceEventId：`,
     '',
     blocks,
@@ -470,7 +476,7 @@ function workerPrompt(event, ticket, batchId, channelPrompt = '', options = {}) 
   const suggestionsEnabled = options.suggestionsEnabled === true
   const replyAllowed = replyToolEnabled && event?.replyAllowed !== false
   const lines = [
-    '【灵犀 · Worker 工单】',
+    '【Linky · Worker 工单】',
     `工单：${ticket.ticketId}`,
     `工作会话：${ticket.workSessionId || ticket.ticketId}`,
     `标题：${ticket.title}`,
@@ -498,11 +504,11 @@ function workerPrompt(event, ticket, batchId, channelPrompt = '', options = {}) 
         ]
       : suggestionsEnabled
         ? [
-            '2. 本批不允许直接发言（或这条事件不是明确点名灵犀的用户消息）：不要调用 reply 的 message 形态，也不要调用 worker_reply_draft 或发送频道消息。请使用 reply 的 suggestion 形态提交建议卡片：{sourceEventId, suggestion:{items:[详细文本...], summaries:[气泡摘要...], mention?:{label,target}}}；items 1-3 条、每条最多 500 字，点击对应气泡后填入输入框；summaries 必须与 items 一一对应，每条 1-24 字，过长会报错给 agent、不会自动截断；候选文本包含 @名称 时传结构化 mention，可从上面事件块的结构化点名复制。没有合适建议时只完成内部报告。',
+            '2. 本批不允许直接发言（或这条事件不是明确点名 Linky 的用户消息）：不要调用 reply 的 message 形态，也不要调用 worker_reply_draft 或发送频道消息。请使用 reply 的 suggestion 形态提交建议卡片：{sourceEventId, suggestion:{items:[详细文本...], summaries:[气泡摘要...], mention?:{label,target}}}；items 1-3 条、每条最多 500 字，点击对应气泡后填入输入框；summaries 必须与 items 一一对应，每条 1-24 字，过长会报错给 agent、不会自动截断；候选文本包含 @名称 时传结构化 mention，可从上面事件块的结构化点名复制。没有合适建议时只完成内部报告。',
             '3. 用 worker_report(state="ready", summary=...) 报告完成；worker_report 的 summary 要说明这个工作会话负责什么任务，供频道 Router 下次选择已有工作会话。',
           ]
         : [
-            '2. 本批没有发言工具，也没有启用建议卡片（或这条事件不是明确点名灵犀的用户消息）：不能调用 reply，也不能调用 worker_reply_draft；不要发送频道消息，也不要尝试提交建议卡片；只完成内部报告。',
+            '2. 本批没有发言工具，也没有启用建议卡片（或这条事件不是明确点名 Linky 的用户消息）：不能调用 reply，也不能调用 worker_reply_draft；不要发送频道消息，也不要尝试提交建议卡片；只完成内部报告。',
             '3. 用 worker_report(state="ready", summary=...) 报告完成；worker_report 的 summary 要说明这个工作会话负责什么任务，供频道 Router 下次选择已有工作会话。',
           ]),
   ]
@@ -516,6 +522,7 @@ function workerPrompt(event, ticket, batchId, channelPrompt = '', options = {}) 
   } else {
     lines.push('本批没有对外回复或建议卡片能力；不要尝试发送频道消息或建议卡片。')
   }
+  if (suggestionsEnabled) lines.push(suggestionRecipientsLine())
   return lines.join('\n')
 }
 
@@ -536,7 +543,7 @@ export function timerWorkerPrompt(events, ticket, batchId, channelPrompt = '', o
       ? '2. 某个定时事件需要给用户可见回复时，本批不允许直接发言，只能用 reply 的 suggestion 形态提交建议卡片：items 是点击后填入输入框的详细文本，summaries 是气泡摘要且与 items 一一对应（每条最多 24 字），sourceEventId 用该事件块的 sourceEventId；不需要时不要发消息。'
       : '2. 本批没有对外回复或建议卡片能力，不要发送消息或提交建议卡片。'
   return [
-    '【灵犀 · 工作会话定时唤醒】',
+    '【Linky · 工作会话定时唤醒】',
     `工作会话：${ticket.workSessionId || ticket.ticketId}`,
     `标题：${ticket.title}`,
     `授权范围：${ticket.scope}`,
@@ -548,6 +555,7 @@ export function timerWorkerPrompt(events, ticket, batchId, channelPrompt = '', o
     '1. 用 worker_report 更新工作会话总结（例如 progress / ready）；summary 要说明这个工作会话负责什么任务。',
     visibleReplyLine,
     '3. 这是已有工作会话，不要创建新工单。',
+    ...(suggestionsEnabled ? [suggestionRecipientsLine()] : []),
   ].join('\n')
 }
 

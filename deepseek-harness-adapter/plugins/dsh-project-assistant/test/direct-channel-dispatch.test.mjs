@@ -43,7 +43,7 @@ function batch(overrides = {}) {
     events: [{
       sourceEventId: 'src_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       installationId: 'inst-1',
-      text: '灵犀，帮我看看',
+      text: 'Linky，帮我看看',
       channelId: 'channel-1',
       eventType: 'channel',
       addressed: false,
@@ -150,7 +150,7 @@ test('starts an internal channel Router with batch context and strips MCP header
   assert.equal(call.installationId, 'inst-1')
   assert.equal(call.context.route, 'channel')
   assert.equal(call.context.sourceEventId, 'src_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
-  assert.match(call.prompt, /灵犀，帮我看看/)
+  assert.match(call.prompt, /Linky，帮我看看/)
 
   const currentBatch = JSON.parse(readFileSync(
     join(current.baseDir, '.aa-v2', 'current-batch.json'),

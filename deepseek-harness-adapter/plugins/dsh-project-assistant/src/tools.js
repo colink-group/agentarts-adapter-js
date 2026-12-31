@@ -121,7 +121,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
     jsonTool({
       name: 'router_decide',
       description:
-        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement；可带 workSessionId 继续已有工作会话）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。回复模式由当前批次给出：mention（仅 @）只接受平台直接点名灵犀（addressed=true）的消息；smart（智能回复）按项目频道提示词判断，未点名但相关的内容也可以接受或 delegate。不要自行套用固定的点名/未点名规则。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
+        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement；可带 workSessionId 继续已有工作会话）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。回复模式由当前批次给出：mention（仅 @）只接受平台直接点名 Linky（addressed=true）的消息；smart（智能回复）按项目频道提示词判断，未点名但相关的内容也可以接受或 delegate。不要自行套用固定的点名/未点名规则。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
       parameters: {
         type: 'object',
         properties: {
@@ -250,7 +250,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
         const binding = recordOf(getContext())
         requireTicket(binding, 'worker_reply_draft')
         if (binding.replyAllowed === false) {
-          throw new Error('这条事件不是明确点名灵犀的用户消息，不能写草稿；只能使用 reply 的 suggestion 形态提交建议卡片')
+          throw new Error('这条事件不是明确点名 Linky 的用户消息，不能写草稿；只能使用 reply 的 suggestion 形态提交建议卡片')
         }
         if (binding.senderIsBot === true) {
           throw new Error('这条工单由机器人触发，不能冒用机器人身份写草稿')
