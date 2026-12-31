@@ -168,11 +168,11 @@ test('router_decide generates tickets and next locally without calling CCE role-
   }
 })
 
-test('channel Router prompt sends chat addressed to 灵犀 to a Worker instead of ignoring it', async () => {
+test('channel Router prompt sends chat addressed to Linky to a Worker instead of ignoring it', async () => {
   const { dir, event } = setupBatch({
     eventType: 'channel',
     eventTypeLabel: '普通消息',
-    text: '灵犀给我讲个笑话',
+    text: 'Linky 给我讲个笑话',
   })
   try {
     const engine = engineFor(dir)
@@ -182,9 +182,9 @@ test('channel Router prompt sends chat addressed to 灵犀 to a Worker instead o
       projectContext(event),
     )
     assert.equal(delegate.decision, 'delegate')
-    assert.match(delegate.next.prompt, /平台直接点名灵犀/)
-    assert.match(delegate.next.prompt, /正文明确点名“灵犀”/)
-    assert.match(delegate.next.prompt, /明确点名灵犀的聊天/)
+    assert.match(delegate.next.prompt, /平台直接点名 Linky/)
+    assert.match(delegate.next.prompt, /正文明确点名“Linky”/)
+    assert.match(delegate.next.prompt, /明确点名 Linky 的聊天/)
     assert.match(delegate.next.prompt, /不得以.*ignore/)
     assert.match(delegate.next.prompt, /Worker 直接回复/)
   } finally {
@@ -355,6 +355,9 @@ test('channel-only batch with suggestions enabled uses the fixed reply suggestio
     assert.match(accept.next.prompt, /本批不允许直接发言/)
     assert.match(accept.next.prompt, /请使用 reply 的 suggestion 形态提交建议卡片/)
     assert.match(accept.next.prompt, /建议卡片也走固定的 reply 工具/)
+    assert.match(accept.next.prompt, /suggestion\.recipients/)
+    assert.match(accept.next.prompt, /colink_read_topic/)
+    assert.match(accept.next.prompt, /不传 recipients 时只发给来源发送者/)
     assert.doesNotMatch(accept.next.prompt, /colink_suggest_card/)
     assert.doesNotMatch(accept.next.prompt, /最终回复由本 Worker 用 reply 发送/)
   } finally {
@@ -379,7 +382,7 @@ test('mixed batch still withholds reply per event when the batch has a reply too
     )
     assert.equal(accept.next.context.replyToolEnabled, true)
     assert.equal(accept.next.context.replyAllowed, false)
-    assert.match(accept.next.prompt, /这条事件不是明确点名灵犀的用户消息/)
+    assert.match(accept.next.prompt, /这条事件不是明确点名 Linky 的用户消息/)
     assert.doesNotMatch(accept.next.prompt, /最终回复由本 Worker 用 reply 发送/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -415,7 +418,7 @@ test('mention reply mode only accepts platform @ messages', async () => {
     eventType: 'channel',
     eventTypeLabel: '普通消息',
     addressed: false,
-    text: '灵犀 看一下发布',
+    text: 'Linky 看一下发布',
   }, { replyMode: 'mention' })
   try {
     const engine = engineFor(dir)
@@ -437,7 +440,7 @@ test('mention reply mode only accepts platform @ messages', async () => {
     )
     const prompt = channelRouterPromptBatch([event], 'batch-1', [], { replyMode: 'mention' })
     assert.match(prompt, /仅 @ 回复（mention）/)
-    assert.doesNotMatch(prompt, /只有平台直接点名灵犀（addressed=true），或消息正文明确点名/)
+    assert.doesNotMatch(prompt, /只有平台直接点名 Linky（addressed=true），或消息正文明确点名/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -642,7 +645,7 @@ test('a multi-event batch requires the project router to name each source event'
 
 test('a multi-event channel batch can name each event and gets a per-event prompt', async () => {
   const { dir, event } = setupBatch()
-  const second = { ...event, sourceEventId: 'src_dddddddd-dddd-4ddd-8ddd-dddddddddddd', text: '@灵犀 第二条' }
+  const second = { ...event, sourceEventId: 'src_dddddddd-dddd-4ddd-8ddd-dddddddddddd', text: '@Linky 第二条' }
   writeFileSync(join(dir, '.aa-v2', 'current-batch.json'), JSON.stringify({
     batchId: 'batch-1',
     installationId: 'inst-1',
@@ -698,7 +701,7 @@ test('accept can continue an existing work session and exposes work-session summ
       ...event,
       sourceEventId: 'src_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
       messageId: 'msg-2',
-      text: '@灵犀 继续整理发布事项',
+      text: '@Linky 继续整理发布事项',
     }
     writeFileSync(join(dir, '.aa-v2', 'current-batch.json'), JSON.stringify({
       batchId: 'batch-2',

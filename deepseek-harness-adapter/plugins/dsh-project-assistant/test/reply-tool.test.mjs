@@ -125,6 +125,7 @@ test('reply posts a suggestion card through the same endpoint and carries its me
         items: ['@果办 OfficeAce 帮我看一下'],
         summaries: ['请果办看一下'],
         mention: { label: '果办 OfficeAce', target: { type: 'app', installationId: 'app-1' } },
+        recipients: ['user-2', 'user-3'],
       },
     }, {})
     assert.deepEqual(result, { ok: true, duplicate: false, reply: { id: 'r2' }, actions: [{ id: 'a1' }] })
@@ -138,6 +139,7 @@ test('reply posts a suggestion card through the same endpoint and carries its me
           items: ['@果办 OfficeAce 帮我看一下'],
           summaries: ['请果办看一下'],
           mention: { label: '果办 OfficeAce', target: { type: 'app', installationId: 'app-1' } },
+          recipients: ['user-2', 'user-3'],
         },
       }],
     })
@@ -146,6 +148,19 @@ test('reply posts a suggestion card through the same endpoint and carries its me
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('reply advertises Linky-selected suggestion recipients to the model', () => {
+  const tool = createReplyTool({
+    config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+  })
+  const recipients = tool.parameters.properties.suggestion.properties.recipients
+  assert.ok(recipients)
+  assert.equal(recipients.type, 'array')
+  assert.equal(recipients.minItems, 1)
+  assert.equal(recipients.maxItems, 50)
+  assert.match(tool.description, /Linky 自己判断/)
+  assert.match(tool.description, /colink_read_topic/)
 })
 
 test('reply validates suggestion grants and shape before sending', async () => {
@@ -176,6 +191,15 @@ test('reply validates suggestion grants and shape before sending', async () => {
       () => tool.execute({ sourceEventId: 'event-channel', suggestion: { items: ['a'] } }, {}),
       /suggestion.summaries 必须是与 items 一一对应/,
     )
+    for (const recipients of [[], ['user-1', 'user-1'], ['not a user id']]) {
+      await assert.rejects(
+        () => tool.execute({
+          sourceEventId: 'event-channel',
+          suggestion: { items: ['a'], summaries: ['摘要'], recipients },
+        }, {}),
+        /suggestion.recipients/,
+      )
+    }
     await assert.rejects(
       () => tool.execute({
         sourceEventId: 'event-channel',

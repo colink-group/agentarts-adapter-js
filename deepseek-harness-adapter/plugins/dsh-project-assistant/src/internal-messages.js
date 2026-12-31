@@ -144,7 +144,7 @@ function workSessionLines(workSessions) {
 
 export function routerInternalPrompt(record, workSessions = []) {
   return [
-    '【灵犀 · 频道 Router 内部消息】',
+    '【Linky · 频道 Router 内部消息】',
     `发送方工作会话：${textOf(record.fromWorkSessionId)}`,
     '',
     '工作会话通过 agent-message 发来的内部消息：',
@@ -159,7 +159,7 @@ export function routerInternalPrompt(record, workSessions = []) {
 
 export function workerInternalPrompt(record, ticket) {
   return [
-    '【灵犀 · 工作会话内部通知】',
+    '【Linky · 工作会话内部通知】',
     `工作会话：${textOf(ticket?.workSessionId) || textOf(ticket?.ticketId)}`,
     `来源工作会话：${textOf(record.fromWorkSessionId)}`,
     '',

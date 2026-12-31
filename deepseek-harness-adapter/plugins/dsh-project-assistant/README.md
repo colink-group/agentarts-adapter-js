@@ -68,13 +68,13 @@ message is controlled by the current batch's `replyMode` and the project-level
 `channelPrompt`:
 
 - `smart`: the Router may delegate/accept related unaddressed messages,
-  including messages that @ someone else, when the channel prompt says 灵犀
-  should engage. The plugin does not apply a fixed “must name 灵犀” guard.
+  including messages that @ someone else, when the channel prompt says Linky
+  should engage. The plugin does not apply a fixed “must name Linky” guard.
 - `mention`: only a platform @ (`addressed=true` / `eventType=platform`) may be
   delegated or accepted. A text-only name does not count.
 - Old CCE batches without `replyMode` keep the historical explicit-name guard:
-  platform @ or text “灵犀”/“项目助手” is required, and a message that @s another
-  person is rejected.
+  platform @ or text “Linky” (case-insensitive) / “项目助手” / the legacy name
+  “灵犀” is required, and a message that @s another person is rejected.
 
 CCE also sends `replyToolEnabled` and `suggestionsEnabled` at batch level and
 `replyAllowed` on each event. `user_message_received` and Timer events are
@@ -96,7 +96,7 @@ not send a direct `message` or write a `worker_reply_draft`; it uses the
 `suggestion` shape of the same `reply` tool. The suggestion card goes through
 CCE's reply endpoint and Outbox; there is no separate recommendation-card MCP
 tool. Router sessions must not ignore an accepted chat on the ground that no
-CodeArts/OfficeAce execution is needed or that “灵犀 will reply directly” — in
+CodeArts/OfficeAce execution is needed or that “Linky will reply directly” — in
 v2 only the Worker can send the final reply or suggestion card, and only when
 its batch/event grant allows it.
 
@@ -108,6 +108,14 @@ code points. An overlong summary is rejected with a validation error back to
 the model; it is never silently truncated. Legacy CCE payloads without
 summaries remain accepted by CCE/CoLink, while the plugin tool requires
 summaries for new calls.
+
+Linky also decides which participants in the topic should receive the
+suggestion card. The tool accepts an optional `recipients` array of 1–50 unique
+CoLink user IDs; the Worker prompt instructs Linky to inspect topic participants
+with the CoLink read tools and select only relevant human participants. CCE fans
+the card out to one Outbox action per recipient. Omitting `recipients` keeps the
+source-event sender as the sole recipient, and a recipient without the
+background draft grant fails only that recipient's action.
 
 Internal router sessions:
 
@@ -121,7 +129,7 @@ Internal worker sessions:
 
 | Tool | Purpose |
 | --- | --- |
-| `reply` | Send the final CoLink reply (`message`) or submit a suggestion card (`suggestion`) for a source event. Only Worker sessions receive it. Direct `message` requires the batch's `replyToolEnabled` and the event's `replyAllowed`; `suggestion` requires the batch's `suggestionsEnabled` and must pair each `items` detail with a 1–24 character display summary in `summaries`. Both shapes go through CCE's reply endpoint and Outbox. |
+| `reply` | Send the final CoLink reply (`message`) or submit a suggestion card (`suggestion`) for a source event. Only Worker sessions receive it. Direct `message` requires the batch's `replyToolEnabled` and the event's `replyAllowed`; `suggestion` requires the batch's `suggestionsEnabled` and must pair each `items` detail with a 1–24 character display summary in `summaries`. Optional `recipients` names 1–50 human CoLink user IDs chosen by Linky for that topic. Both shapes go through CCE's reply endpoint and Outbox. |
 | `worker_report` | Report `progress` / `waiting` / `ready` / `blocked` / `failed` / `dropped`. The summary is the work-session summary shown to the channel Router and page. |
 | `worker_reply_draft` | Ask CCE to create a draft in the triggerer's name. Hidden when the batch has no direct-reply grant; rejects `replyAllowed=false` events. The plugin never confirms or sends it. |
 | `worker_remember` | Ask CCE to store a reusable project/ticket fact. |
