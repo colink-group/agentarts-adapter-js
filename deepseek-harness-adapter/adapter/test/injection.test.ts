@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 
 import { buildChildEnv, loadAdapterConfig, redactEnv } from '../src/config.js';
-import { materializeProfile } from '../src/patch.js';
+import { materializeProfile, modelProviderRows } from '../src/patch.js';
 import type { InvocationRequest } from '../src/types.js';
 import { resolveConfig } from '../../plugins/dsh-agentarts-knowledge-base/src/config.js';
 
@@ -374,6 +374,37 @@ describe('child env injection', () => {
     // workload access token is not handed to the child process.
     expect(Object.keys(env).filter(key => key.startsWith('DSH_AGENTARTS_IAM_'))).toEqual([]);
     expect(env['DSH_AGENTARTS_WORKLOAD_ACCESS_TOKEN']).toBeUndefined();
+  });
+});
+
+describe('modelProviderRows', () => {
+  const providerRow = (name: string, protocol: 'openai-completions' | 'anthropic-messages') => {
+    const [entry] = modelProviderRows({ provider: 'agentarts-model', name, protocol });
+    return (entry as {
+      config: {
+        providers: Record<string, {
+          reasoning?: string;
+          models: Array<Record<string, unknown>>;
+        }>;
+      };
+    }).config.providers['agentarts-model']!;
+  };
+
+  it('declares DeepSeek thinking off by default on openai-completions', () => {
+    const provider = providerRow('deepseek-flash', 'openai-completions');
+    expect(provider.reasoning).toBe('off');
+    expect(provider.models[0]).toMatchObject({
+      id: 'deepseek-flash',
+      compat: { thinkingFormat: 'deepseek' },
+      reasoningEfforts: { off: null, high: 'high', max: 'max' },
+    });
+  });
+
+  it('leaves other models and the Anthropic protocol unchanged', () => {
+    expect(providerRow('test-model', 'openai-completions').reasoning).toBeUndefined();
+    expect(providerRow('test-model', 'openai-completions').models[0]?.compat).toBeUndefined();
+    expect(providerRow('deepseek-flash', 'anthropic-messages').reasoning).toBeUndefined();
+    expect(providerRow('deepseek-flash', 'anthropic-messages').models[0]?.compat).toBeUndefined();
   });
 });
 

@@ -23,6 +23,10 @@ function yamlRows(rows: readonly UnknownRecord[]): string {
 
 /** Route the model through dsh-llm-pi-ai's generic provider, keyed by config.model.provider. */
 export function modelProviderRows(model: ModelSettings): UnknownRecord[] {
+  // DeepSeek behind an OpenAI-compatible gateway only stops thinking when the
+  // profile sends its thinking field; declaring off makes it the session default.
+  const deepSeekThinkingOff =
+    model.protocol === 'openai-completions' && /^deepseek-/i.test(model.name);
   return [
     {
       id: 'llm-pi-ai',
@@ -33,10 +37,17 @@ export function modelProviderRows(model: ModelSettings): UnknownRecord[] {
             apiKeyEnv: MODEL_API_KEY_ENV,
             api: model.protocol,
             ...(model.baseUrl === undefined ? {} : { baseURL: model.baseUrl }),
+            ...(deepSeekThinkingOff ? { reasoning: 'off' } : {}),
             models: [{
               id: model.name,
               name: model.name,
               ...(model.inputModalities ? { input: model.inputModalities } : {}),
+              ...(deepSeekThinkingOff
+                ? {
+                    compat: { thinkingFormat: 'deepseek' },
+                    reasoningEfforts: { off: null, high: 'high', max: 'max' },
+                  }
+                : {}),
             }],
           },
         },

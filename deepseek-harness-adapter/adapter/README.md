@@ -156,6 +156,8 @@ WebSocket 请求携带 `eventId` 时，adapter 对同一 sessionId 和 eventId �
 
 配置可由 `agent_metadata`、`AGENT_METADATA`、`AGENT_METADATA_FILE` 或 `AGENTRUN_CONFIG_FILE` 提供，支持直接对象或 `agent_metadata` 包装。默认 ACP 入口读取模型、system prompt、多个 MCP gateway、记忆、技能、`browser_config` 和 `code_interpreter_config`。浏览器与代码解释器的 `API_KEY` 均由 `credential_provider_name` 经 Agent Identity 换取，真实 SDK 调用由各自的独立插件完成；`storage_config` 原样透传。显式 `DSH_ACP_MODEL_PROVIDER` 会限定模型路由。默认优先匹配 ACP profile 提供的 `agentarts-model`。
 
+模型名为 `deepseek-*` 且协议为 `openai-completions` 时，Adapter 在 profile 中声明 `compat.thinkingFormat: deepseek` 和 `reasoningEfforts`（off、high、max），并将路由默认推理等级设为 `off`；新会话因而默认不思考。其他模型和 Anthropic 协议保持原有配置。
+
 创建会话时合并请求级 MCP、单网关配置和部署级 MCP。部署级 MCP 优先于同名请求配置，请求改用其他网关目标时使用请求自身凭据。子进程仅接收部署白名单和 `DSH_ACP_CHILD_ENV` 的显式覆盖，OBS 使用仅含 skills 和 user_bucket 的 metadata。`DSH_ACP_CHILD_ENV` 接受 JSON 对象中的字符串值，JSON 格式错误时启动会报告该变量名。
 
 使用记忆和 OBS 技能前按 [ACP 集成说明](../docs/ACP-INTEGRATION.md) 生成部署 profile。Managed Chat 的记忆 `actor_id` 按以下顺序确定：显式 `AGENTARTS_MEMORY_USER_ID`（含 `DSH_ACP_CHILD_ENV` 覆盖）→ trusted gateway 当前请求的 `X-HW-AgentGateway-User-Id` → `memory_config.memory_user_id` → 记忆插件 patch 的 `actorId` → `dsh-user`。召回、工具检索/保存和会话结束采集使用同一 Session 绑定的 actor，召回缓存按 actor 隔离。`userId` 只用于记忆，不改变 Chat session-id、history、active turn 或 DSH 会话边界；`bearer_token` 模式忽略请求级 `userId`，trusted gateway 必须由网关核验并覆盖该 Header。未配置记忆时完全沿用原有会话行为。显式设置全局环境变量会覆盖所有请求的用户 Header，相当于强制共享一个 actor。`allowed_tools` 会经 `AGENTARTS_ALLOWED_TOOLS` 透传给 `dsh-agentarts-tool-policy` 插件，在 DSH 进程内以 `tools.restrict({ allow })` 强制执行工具白名单。
