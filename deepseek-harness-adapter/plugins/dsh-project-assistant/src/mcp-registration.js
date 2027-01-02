@@ -9,6 +9,7 @@
  * @module dsh-project-assistant/mcp-registration
  */
 
+import { mcpSourceEventId } from './current-batch.js'
 import { createMcpClient } from './mcp-client.js'
 import { createMcpToolDefinitions } from './mcp-tools.js'
 
@@ -23,6 +24,7 @@ function isDuplicateToolError(error) {
  *   batch: object | null,
  *   baseDir: string,
  *   getContext?: () => Record<string, unknown>,
+ *   onReader?: (definition: object) => void,
  *   log?: { info?: (message: string) => void, warn?: (message: string) => void },
  *   signal?: AbortSignal,
  * }} options
@@ -34,6 +36,7 @@ export async function registerMcpToolsForAgent({
   batch,
   baseDir,
   getContext,
+  onReader,
   log,
   signal,
 }) {
@@ -50,7 +53,7 @@ export async function registerMcpToolsForAgent({
   })
   let tools
   try {
-    tools = await client.listTools({ sourceEventId: batch.sourceEventId, signal })
+    tools = await client.listTools({ sourceEventId: mcpSourceEventId(getContext?.(), batch), signal })
   } catch (error) {
     throw new Error(`v2 MCP tools unavailable: ${error?.message ?? error}`)
   }
@@ -64,6 +67,9 @@ export async function registerMcpToolsForAgent({
   for (const definition of definitions) {
     try {
       agentCtx.tools.register(definition)
+      if (['colink_read_topic', 'colink_read_channel', 'colink_list_channels'].includes(definition.name)) {
+        onReader?.(definition)
+      }
       registered += 1
     } catch (error) {
       if (!isDuplicateToolError(error)) {

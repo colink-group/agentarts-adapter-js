@@ -463,7 +463,7 @@ function platformSession(headers: Readonly<IncomingHttpHeaders>): string | undef
 function batchQuery(batch: MachineBatch): string {
     const replyMode = batch.replyMode ?? 'legacy'
     const replyModeLine = replyMode === 'smart'
-        ? '本批回复模式为智能回复（smart）：按项目频道提示词判断是否需要回复；未点名但相关的内容也可以交给 Worker 直接回复或提交建议卡片。'
+        ? '本批回复模式为智能回复（smart）：优先处理明确向 Linky 提出的问题和请求。其他人之间的对话、致谢和机器人通知默认忽略，除非项目另有要求。未点名的相关事项可交给 Worker 处理，但不授予发言权限。'
         : replyMode === 'mention'
             ? '本批回复模式为仅 @ 回复（mention）：只有平台直接点名 Linky（addressed=true）的消息才交给 Worker；其他消息必须 ignore/stop。'
             : [
@@ -475,7 +475,7 @@ function batchQuery(batch: MachineBatch): string {
         ? suggestionsEnabled
             ? '本批不允许直接发言：Worker 仍有 reply 工具（suggestion 形态），只能提交建议卡片，不能发送频道消息；不要尝试准备直接发言。'
             : '本批没有 reply 工具，也没有启用建议卡片：Worker 不能发送频道消息，也不能提交建议卡片；只完成内部报告。'
-        : '当前会话有 reply 工具且需要最终回复某个事件时，调用原生工具 reply，传入该事件的 sourceEventId 和 message；未点名事件只能用 reply 的 suggestion 形态提交建议卡片（若启用）。每个 sourceEventId 只允许一条最终 reply；from 由 AA 服务端注入，不要自行填写 from 或目标。'
+        : '只有本条事件允许发言时才可交给 Worker 直接回复。replyAllowed=false 不能发消息，启用建议卡片时可用 suggestion。每个 sourceEventId 只允许一条最终 reply，Router 只负责路由。'
     return [
         '你收到一批 CCE Inbox 送达的项目频道事件。请按项目助手职责处理这批事件。',
         '当前会话是 Router 时，按系统指引调用 router_decide 提交 delegate/accept 等路由结论；最终回复由 Worker 会话发送，Router 不调用 reply。',

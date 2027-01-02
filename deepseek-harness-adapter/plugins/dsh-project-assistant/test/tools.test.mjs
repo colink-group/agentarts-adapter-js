@@ -31,6 +31,23 @@ test('router and worker sessions expose only their role tools', () => {
   assert.deepEqual(worker, [...ROLE_TOOL_NAMES.worker])
 })
 
+test('a rejected draft cannot be marked delivered by a premature report', async () => {
+  const bridge = fakeBridge()
+  const binding = { role: 'worker', ticketId: 't1', sourceEventId: 'e2', personalDraft: true, deliveredSourceEventId: 'e1' }
+  const tools = roleTools('worker', bridge, binding)
+  assert.deepEqual(tools.map(t => t.name), ['worker_report'])
+  const report = state => tools[0].execute({ state, summary: '代拟结果' })
+  await assert.rejects(report('ready'), /尚未送达/)
+  binding.personalDraft = false
+  binding.replyNeedsRevision = true
+  await assert.rejects(report('waiting'), /尚未送达/)
+  assert.equal(bridge.calls.length, 0)
+  await report('blocked')
+  binding.deliveredSourceEventId = 'e2'
+  await report('ready')
+  assert.equal(bridge.calls.length, 2)
+})
+
 test('router_decide validates the route contract and forwards to CCE', async () => {
   const bridge = fakeBridge()
   const binding = { role: 'router', route: 'channel', key: 'project-assistant:router:r1' }
@@ -239,6 +256,136 @@ test('a CCE next directive runs the next internal session and keeps the decision
   assert.equal(nextCalls[0].meta.binding, binding)
 })
 
+test('router_decide renders a receipt without relaying Worker prompts or prior turns to the model', async () => {
+  const ticket = {
+    ticketId: 'ticket:1', sourceEventId: 'first', batchId: 'previous', channelId: 'channel',
+    topicId: 'topic', senderId: 'user', senderIsBot: false, title: '发布', scope: '核对',
+    acknowledgement: '收到', status: 'accepted', createdAt: 'start', updatedAt: 'now',
+  }
+  const context = { sourceEventId: 'follow-up', batchId: 'current' }
+  const response = {
+    ok: true, decision: 'accept', duplicate: false, ticketId: ticket.ticketId, workSessionId: ticket.ticketId,
+    ticket: { ...ticket, sourceEventIds: ['first', 'other', 'follow-up'], summary: '上一轮' },
+    next: {
+      role: 'worker', sessionKey: 'worker:ticket:1', prompt: '调用 reply 发送最终回复',
+      context: { ...context, channelPrompt: '项目指令' },
+    },
+  }
+  const recorded = []
+  const [decide] = createRoleTools({
+    role: 'router',
+    bridge: { call: async () => response },
+    getContext: () => ({ route: 'channel' }),
+    onNext: async () => ({ ok: true, finalText: '内部答复', result: { tool: 'worker_report' } }),
+    record: entry => recorded.push(entry),
+  })
+  const args = { kind: 'accept', title: ticket.title, scope: ticket.scope }
+  const result = await decide.execute(args, {})
+  const [rendered] = decide.output.render(args, result)
+  assert.equal(rendered.type, 'text')
+  assert.deepEqual(JSON.parse(rendered.text), {
+    ok: true, decision: 'accept', duplicate: false, ticketId: ticket.ticketId, workSessionId: ticket.ticketId,
+    ticket, next: { context }, nextResult: { ok: true },
+  })
+  assert.deepEqual(result.next, response.next)
+  assert.equal(result.nextResult.finalText, '内部答复')
+  assert.equal(result.ticket.sourceEventIds.length, 3)
+  assert.deepEqual(recorded[0].response, result)
+})
+
+function terminalTools(role, binding, response, options = {}) {
+  const calls = []
+  const exec = { concludeTurn() { calls.push('conclude') } }
+  const tools = createRoleTools({
+    role, concludeTurns: true,
+    bridge: { call: async () => response },
+    getContext: () => ({ role, route: 'channel', sourceEventId: 'e1', ...binding }),
+    record: entry => calls.push(entry),
+    ...options,
+  })
+  return { exec, calls, tool: tools[0] }
+}
+
+test('a delivered Worker report and the owning single-event Router conclude after recording', async () => {
+  for (const state of ['ready', 'waiting']) {
+    const report = { ok: true, report: { state, ticketId: 't1' } }
+    const worker = terminalTools('worker', { ticketId: 't1', deliveredSourceEventId: 'e1' }, report)
+    const args = { state, summary: '已发送' }
+    assert.deepEqual(await worker.tool.execute(args, worker.exec), report)
+    assert.deepEqual(worker.calls, [{ tool: 'worker_report', args, response: report }, 'conclude'])
+
+    const next = {
+      role: 'worker', sessionKey: 'worker:t1', prompt: '处理本条消息',
+      context: { ticketId: 't1', sourceEventId: 'e1' },
+    }
+    const decision = { ok: true, decision: 'accept', duplicate: false, next }
+    const nextResult = { ok: true, result: worker.calls[0], finalText: null }
+    const router = terminalTools('router', {}, decision, { onNext: async () => nextResult })
+    const accept = { kind: 'accept', title: '任务', scope: '本轮' }
+    const response = await router.tool.execute(accept, router.exec)
+    assert.deepEqual(response, { ...decision, nextResult })
+    assert.deepEqual(router.calls, [{ tool: 'router_decide', args: accept, response }, 'conclude'])
+  }
+})
+
+test('Worker retains model follow-up without confirmed delivery and a matching terminal report', async () => {
+  const binding = { ticketId: 't1', deliveredSourceEventId: 'e1' }
+  const ready = { ok: true, report: { ticketId: 't1', state: 'ready' } }
+  for (const [context, response, state = 'ready', options] of [
+    [{ deliveredSourceEventId: undefined, replyAllowed: false }, ready],
+    [{ deliveredSourceEventId: 'previous' }, ready],
+    [{ sourceEventIds: ['e1', 'e2'] }, ready],
+    [{ internalTurnId: 'agent-message:1' }, ready],
+    [{}, { ...ready, ok: false }],
+    [{}, { ok: true }],
+    [{}, { ok: true, report: { ticketId: 'other', state: 'ready' } }],
+    [{}, ready, 'ready', { concludeTurns: false }],
+    ...['progress', 'blocked', 'failed', 'dropped'].map(state =>
+      [{}, { ok: true, report: { ticketId: 't1', state } }, state]),
+  ]) {
+    const worker = terminalTools('worker', { ...binding, ...context }, response, options)
+    await worker.tool.execute({ state, summary: '记录状态' }, worker.exec)
+    assert.equal(worker.calls.length, 1)
+  }
+})
+
+test('a channel Router concludes only one bound decision with no outstanding work', async () => {
+  for (const kind of ['ignore', 'attach', 'stop']) {
+    const response = { ok: true, decision: kind, duplicate: false }
+    const router = terminalTools('router', {}, response)
+    await router.tool.execute({ kind, sourceEventId: 'e1' }, router.exec)
+    assert.equal(router.calls[1], 'conclude')
+  }
+  const ignore = { ok: true, decision: 'ignore', duplicate: false }
+  for (const [binding, response] of [
+    [{ sourceEventId: undefined }, ignore],
+    [{ sourceEventIds: ['e1', 'e2'] }, ignore],
+    [{ sourceEventId: 'different' }, ignore],
+    [{ route: 'project' }, ignore],
+    [{}, { ...ignore, duplicate: true }],
+    [{}, { ...ignore, ok: false }],
+  ]) {
+    const router = terminalTools('router', binding, response)
+    await router.tool.execute({ kind: 'ignore', sourceEventId: 'e1' }, router.exec)
+    assert.equal(router.calls.length, 1)
+  }
+})
+
+test('a channel Router stays open when a Worker fails or finishes without confirmed delivery', async () => {
+  const next = { role: 'worker', sessionKey: 'worker:t1', prompt: '处理', context: { sourceEventId: 'e1' } }
+  const decision = { ok: true, decision: 'accept', duplicate: false, next }
+  for (const onNext of [
+    async () => { throw new Error('busy') },
+    async () => ({ ok: false, error: 'timeout' }),
+    async () => ({ ok: true, result: null }),
+    async () => ({ ok: true, result: { tool: 'worker_report', response: { ok: true } } }),
+  ]) {
+    const router = terminalTools('router', {}, decision, { onNext })
+    await router.tool.execute({ kind: 'accept', title: '任务', scope: '本轮' }, router.exec)
+    assert.equal(router.calls.length, 1)
+  }
+})
+
 test('a malformed CCE next directive is reported without losing the decision', async () => {
   let called = false
   const bridge = {
@@ -263,6 +410,28 @@ test('a malformed CCE next directive is reported without losing the decision', a
   assert.equal(called, false)
   assert.equal(result.nextResult.ok, false)
   assert.match(result.nextResult.error, /next\.role/)
+  const [visible] = tools.find(tool => tool.name === 'router_decide').output.render({}, result)
+  assert.deepEqual(JSON.parse(visible.text), {
+    ok: true, decision: 'delegate', nextResult: result.nextResult,
+  })
+})
+
+test('project Router sees a nested Worker failure even if the channel turn completed', () => {
+  const [decide] = roleTools('router', fakeBridge(), { route: 'project' })
+  const [visible] = decide.output.render({}, {
+    ok: true,
+    decision: 'delegate',
+    nextResult: {
+      ok: true,
+      result: { response: {
+        next: { prompt: 'Worker-only prompt' },
+        nextResult: { ok: false, error: 'Worker busy', finalText: 'Internal text' },
+      } },
+    },
+  })
+  assert.deepEqual(JSON.parse(visible.text).nextResult, {
+    ok: true, worker: { ok: false, error: 'Worker busy' },
+  })
 })
 
 test('the dispatch tool forwards role, key, prompt and context to the session orchestrator', async () => {

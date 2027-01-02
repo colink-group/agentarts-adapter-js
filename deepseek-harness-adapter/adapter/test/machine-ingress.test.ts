@@ -48,7 +48,8 @@ async function listen() {
 afterEach(async () => {
     try { await hosted?.stop() } finally {
         vi.unstubAllEnvs()
-        await rm(directory, { recursive: true, force: true })
+        // Protocol state files can still be closing on Windows after stop().
+        await rm(directory, { recursive: true, force: true, maxRetries: 3 })
     }
 })
 
@@ -131,7 +132,8 @@ it('commits a batch into the Managed Chat conversation and records the server-si
     expect(query).toContain('router_decide')
     expect(query).toContain('交给 Worker 直接回复')
     expect(query).toContain('智能回复（smart）')
-    expect(query).toContain('当前会话有 reply 工具且需要最终回复某个事件时')
+    expect(query).toContain('replyAllowed=false 不能发消息')
+    expect(query).not.toContain('未点名但相关的内容也可以交给 Worker 直接回复')
 
     turn.finish('done')
     await vi.waitFor(async () => expect(await history()).toContain('source-event-1'))

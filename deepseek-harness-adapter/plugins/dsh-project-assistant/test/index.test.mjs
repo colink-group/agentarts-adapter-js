@@ -417,6 +417,17 @@ test('only Worker sessions receive the final reply tool', () => {
   assert.equal(options.when(), true)
   binding.suggestionsEnabled = false
   assert.equal(options.when(), false)
+  binding.replyToolEnabled = true
+  binding.replyAllowed = false
+  assert.equal(options.when(), false)
+  binding.suggestionsEnabled = true
+  assert.equal(options.when(), true)
+  assert.doesNotMatch(rolePrompt('worker', binding), /最终回复必须用 reply/)
+  binding.internalTurnId = 'coordination'
+  assert.equal(options.when(), false)
+  assert.doesNotMatch(rolePrompt('worker', binding), /使用 reply/)
+  assert.match(rolePrompt('router', binding), /router_reply/)
+  assert.doesNotMatch(rolePrompt('router', binding), /router_decide/)
 })
 
 test('router prompts forbid reply and the Worker prompt requires it', () => {

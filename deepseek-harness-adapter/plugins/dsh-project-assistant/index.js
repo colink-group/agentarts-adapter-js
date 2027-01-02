@@ -18,7 +18,7 @@
 
 import { CceBridge } from './src/bridge.js'
 import { resolveConfig } from './src/config.js'
-import { readCurrentBatch } from './src/current-batch.js'
+import { hasDirectReplyGrant, readCurrentBatch } from './src/current-batch.js'
 import { startDirectChannelDispatch } from './src/direct-channel-dispatch.js'
 import { InternalMessages } from './src/internal-messages.js'
 import { createLogger } from './src/log.js'
@@ -27,6 +27,9 @@ import { ENTRY_GUIDANCE, V2_ROOT_ROUTER_GUIDANCE } from './src/prompts.js'
 import { createReplyTool } from './src/reply-tool.js'
 import { createProjectRoleBridge } from './src/role-bridge.js'
 import { ProjectSessions } from './src/sessions.js'
+import { topicPreview } from './src/topic-preview.js'
+import { summaryPreview } from './src/summary-preview.js'
+import { usesDefaultPolicy } from './src/direct-question.js'
 import { createDispatchTool, createRoleTools } from './src/tools.js'
 import { readV2Config } from './src/v2-config.js'
 
@@ -48,11 +51,11 @@ function isDuplicateToolError(error) {
 }
 
 function isReplyToolAllowed(binding) {
-  return binding?.replyToolEnabled !== false || binding?.suggestionsEnabled === true
+  return hasDirectReplyGrant(binding) || (!binding?.internalTurnId && binding?.suggestionsEnabled === true)
 }
 
 function isDraftToolAllowed(binding) {
-  return binding?.replyToolEnabled !== false
+  return hasDirectReplyGrant(binding) && binding?.replyAllowed !== false && !binding?.senderIsBot
 }
 
 /**
@@ -99,6 +102,7 @@ export function apply(ctx) {
     error: config.bridgeError,
   })
   const results = new Map()
+  const readers = new WeakMap()
   const workspaceBaseDir = process.env.DSH_AGENT_CWD || process.cwd()
   let sessionsRef = null
   const internalMessages = new InternalMessages({
@@ -121,6 +125,7 @@ export function apply(ctx) {
     })
     const definitions = createRoleTools({
       role: binding.role,
+      concludeTurns: v2.enabled,
       bridge: roleBridge,
       getContext: () => binding,
       record: (entry) => results.set(binding.key, entry),
@@ -149,13 +154,16 @@ export function apply(ctx) {
     // project Router and internal channel Routers) deliberately receive none.
     if (binding.role === 'worker') {
       try {
-        const batch = await readCurrentBatch(baseDir)
+        const batch = binding.setupBatch ?? await readCurrentBatch(baseDir)
+        const tools = new Map()
+        readers.set(binding, tools)
         await registerMcpToolsForAgent({
           agentCtx,
           v2,
           batch,
           baseDir,
           getContext: () => binding,
+          onReader: tool => tools.set(tool.name, tool),
           log,
           signal: AbortSignal.timeout(v2.requestTimeoutMs ?? 15_000),
         })
@@ -169,6 +177,16 @@ export function apply(ctx) {
     ctx,
     config,
     setup,
+    async preview(binding, signal) {
+      const tools = readers.get(binding)
+      if (!tools?.size || !binding.sourceEventId || binding.internalTurnId || binding.sourceEventIds) return ''
+      const batch = await readCurrentBatch(workspaceBaseDir)
+      if (!batch || batch.batchId !== binding.batchId || batch.installationId !== binding.installationId) return ''
+      const event = batch.events.find(item => item.sourceEventId === binding.sourceEventId)
+      if (!event || event.topicId !== binding.topicId || event.channelId !== binding.channelId ||
+          !usesDefaultPolicy(batch)) return ''
+      return await summaryPreview(event, tools, signal, binding) || topicPreview(event, tools.get('colink_read_topic'), signal, binding)
+    },
     resolve: (key) => results.get(key) ?? null,
     beginTurn: (key) => results.delete(key),
     onEvict: (key) => results.delete(key),

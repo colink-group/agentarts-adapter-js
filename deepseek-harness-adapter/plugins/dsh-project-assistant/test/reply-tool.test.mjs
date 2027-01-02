@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
 
+import { draftConstraints } from '../src/reply-checks.js'
 import { createReplyTool } from '../src/reply-tool.js'
 
 function eventTargetPath(baseDir, sourceEventId) {
@@ -263,6 +264,141 @@ test('reply refuses a sourceEventId that was not delivered to this AA', async ()
   }
 })
 
+test('reply confines direct messages and suggestions to the current Worker turn', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-reply-scope-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeTarget(dir, 'other', { batchId: 'b', replyAllowed: true })
+  writeTarget(dir, 'previous', { batchId: 'older', replyAllowed: true })
+  writeTarget(dir, 'mine', { batchId: 'b', replyAllowed: false })
+  const context = {
+    role: 'worker', sourceEventId: 'mine', batchId: 'b',
+    replyToolEnabled: true, replyAllowed: false, suggestionsEnabled: true,
+  }
+  const tool = createReplyTool({
+    baseDir: dir,
+    config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+    getContext: () => context,
+  })
+  const suggestion = { items: ['详细内容'], summaries: ['摘要'] }
+  await assert.rejects(() => tool.execute({ sourceEventId: 'other', message: 'wrong' }), /sourceEventId/)
+  await assert.rejects(() => tool.execute({ sourceEventId: 'other', suggestion }), /sourceEventId/)
+  await assert.rejects(() => tool.execute({ sourceEventId: 'mine', message: 'wrong' }), /可改用 suggestion/)
+  context.sourceEventId = 'previous'
+  await assert.rejects(() => tool.execute({ sourceEventId: 'previous', suggestion }), /batchId/)
+  delete context.sourceEventId
+  await assert.rejects(() => tool.execute({ sourceEventId: 'other', suggestion }), /sourceEventId/)
+})
+
+test('customer suggestion must not attribute an unconfirmed cause in the item or the bubble', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-customer-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeTarget(dir, 'request', { replyAllowed: false })
+  const context = { sourceEventId: 'request', unconfirmedChangeReason: 'request', suggestionsEnabled: true }
+  const tool = createReplyTool({
+    baseDir: dir, config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' }, getContext: () => context,
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
+  const send = (item, summary) => tool.execute({
+    sourceEventId: 'request', suggestion: { items: [item], summaries: [summary] },
+  })
+  const valid = '交付安排已调整，具体原因待确认。'
+  await assert.rejects(send('因测试延期，交付顺延。', '交付延期'), /重新提交/)
+  await assert.rejects(send(valid, '测试导致交付延期'), /重新提交/)
+  await assert.rejects(send('目前仍在处理登录相关功能问题。具体原因待确认，全量发布时间尚不确定。', '交付调整'), /重新提交/)
+  await assert.rejects(send(valid, '仍有用例未通过'), /重新提交/)
+  assert.equal(fetch.mock.calls.length, 0)
+  await send(valid, '交付调整')
+  assert.equal(fetch.mock.calls.length, 1)
+})
+
+test('a rejected draft never reaches CCE and a corrected retry is sent verbatim', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-draft-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sourceEventId = 'draft-request'
+  writeTarget(dir, sourceEventId, { replyAllowed: true })
+  const context = {
+    role: 'worker', sourceEventId, replyAllowed: true, suggestionsEnabled: true,
+    draftConstraints: draftConstraints({ sourceEventId, text: '帮我拟一句征集回归结果的话。' }),
+  }
+  const tool = createReplyTool({
+    baseDir: dir, config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' }, getContext: () => context,
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
+  const item = '请大家回传最新回归结果。'
+  const invalid = { items: [item], summaries: ['我这边统一汇总'] }
+  await assert.rejects(tool.execute({ sourceEventId, suggestion: invalid }), /尚未发送.*承诺/)
+  await assert.rejects(tool.execute({ sourceEventId, message: item + '我会汇总。' }), /尚未发送.*承诺/)
+  assert.equal(invalid.summaries[0], '我这边统一汇总')
+  assert.equal(context.replyNeedsRevision, true)
+  assert.equal(fetch.mock.calls.length, 0)
+  assert.equal(context.deliveredSourceEventId, undefined)
+
+  const suggestion = { items: [item], summaries: ['征集回归结果'] }
+  await tool.execute({ sourceEventId, suggestion })
+  assert.equal(fetch.mock.calls.length, 1)
+  assert.equal(context.deliveredSourceEventId, sourceEventId)
+  assert.equal(context.replyNeedsRevision, undefined)
+  assert.deepEqual(JSON.parse(fetch.mock.calls[0].arguments[1].body).actions[0].payload, suggestion)
+})
+
+test('suggestions explain the task in the bubble and state an uncertain date once', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-writing-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sourceEventId = 'customer'
+  writeTarget(dir, sourceEventId, { replyAllowed: false })
+  const context = { sourceEventId, suggestionsEnabled: true }
+  const tool = createReplyTool({
+    baseDir: dir, config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' }, getContext: () => context,
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
+  const send = (items, summaries) => tool.execute({ sourceEventId, suggestion: { items, summaries } })
+  const item = '具体上线时间还在确认中，感谢您的耐心等待。'
+  const label = '回复客户：上线时间待定'
+  for (const vague of ['润色措辞：未定表述更书面', '委婉版', '版本一']) {
+    await assert.rejects(send([item], [vague]), /具体事项/)
+  }
+  await assert.rejects(send([item, '上线时间尚未确定。'], [label, label]), /重复标题/)
+  await assert.rejects(send(['目前具体上线时间还在确认中，暂时还无法确定，还请您再稍等一下。'], [label]), /说了两次/)
+  await assert.rejects(send(['具体上线时间目前还在确认中，暂未确定，感谢您的耐心等待。'], [label]), /说了两次/)
+  assert.equal(fetch.mock.calls.length, 0)
+  assert.equal(context.replyNeedsRevision, true)
+  const items = [item, '上线时间还在确认中，暂时还无法确定是否需要停服。']
+  const labels = [label, '说明上线和停服安排待确认']
+  await send(items, labels)
+  assert.deepEqual(JSON.parse(fetch.mock.calls[0].arguments[1].body).actions[0].payload, { items, summaries: labels })
+  assert.equal(context.replyNeedsRevision, undefined)
+})
+
+test('personal drafts only allow an implicit or verified sender as the card recipient', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-recipients-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const context = {
+    role: 'worker', sourceEventId: 'mine', personalDraft: true, senderId: 'alice',
+    replyAllowed: false, suggestionsEnabled: true,
+  }
+  writeTarget(dir, 'mine', { replyAllowed: false })
+  const tool = createReplyTool({
+    baseDir: dir, config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' }, getContext: () => context,
+  })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }))
+  const send = recipients => tool.execute({
+    sourceEventId: 'mine',
+    suggestion: { items: ['请回传回归结果。'], summaries: ['征集结果'], recipients },
+  })
+  await assert.rejects(send(['bob']), /尚未发送.*个人代拟.*recipients/)
+  await assert.rejects(send(['alice', 'bob']), /个人代拟/)
+  delete context.senderId
+  await assert.rejects(send(['alice']), /个人代拟/)
+  assert.equal(fetch.mock.calls.length, 0)
+  context.senderId = 'alice'
+  await send()
+  await send(['alice'])
+  context.personalDraft = false
+  await send(['bob'])
+  assert.deepEqual(fetch.mock.calls.map(call =>
+    JSON.parse(call.arguments[1].body).actions[0].payload.recipients), [undefined, ['alice'], ['bob']])
+})
+
 test('reply refuses to speak for an internal agent-message turn', async () => {
   const tool = createReplyTool({
     baseDir: '/unused',
@@ -273,4 +409,30 @@ test('reply refuses to speak for an internal agent-message turn', async () => {
     () => tool.execute({ sourceEventId: 'event-1', message: 'internal' }, {}),
     /内部 agent-message 回合不能用 reply/,
   )
+})
+
+test('multi-Timer Worker may reply to later assigned events using each target grant', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'project-assistant-reply-timer-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = { role: 'work_session', key: { workSessionId: 'ticket:1' } }
+  writeTarget(dir, 't1', { target, batchId: 'b', replyAllowed: false })
+  writeTarget(dir, 't2', { target, batchId: 'b', replyAllowed: true })
+  const context = {
+    role: 'worker', batchId: 'b', sourceEventId: 't1', sourceEventIds: ['t1', 't2'],
+    replyAllowed: false, replyToolEnabled: true,
+  }
+  const sent = []
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    sent.push(JSON.parse(options.body))
+    return Response.json({ ok: true })
+  })
+  const tool = createReplyTool({
+    baseDir: dir,
+    config: { appServiceUrl: 'http://127.0.0.1:1', aaApiKey: 'aa-key' },
+    getContext: () => context,
+  })
+  await assert.rejects(() => tool.execute({ sourceEventId: 't1', message: 'invalid' }), /可改用 suggestion/)
+  await tool.execute({ sourceEventId: 't2', message: 'reminder' })
+  await assert.rejects(() => tool.execute({ sourceEventId: 't3', message: 'invalid' }), /不属于当前 Worker/)
+  assert.deepEqual(sent, [{ sourceEventId: 't2', from: target, message: 'reminder' }])
 })

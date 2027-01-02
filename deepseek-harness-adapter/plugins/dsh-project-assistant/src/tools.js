@@ -32,14 +32,14 @@ export const REPORT_STATES = Object.freeze([
   'dropped',
 ])
 
-function jsonTool({ name, description, parameters, run }) {
+function jsonTool({ name, description, parameters, run, renderValue = value => value }) {
   return {
     name,
     description,
     parameters,
     output: {
       schema: { type: 'object' },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(renderValue(value)) }],
     },
     async execute(args, exec) {
       const value = await run(args, exec)
@@ -108,27 +108,91 @@ async function dispatchNext(response, { onNext, binding, tool, args, exec }) {
   }
 }
 
-function roleToolsFor({ bridge, getContext, record, onNext }) {
+// DSH saves the rendered content in tool/result as well as showing it to the
+// model. Keep the fields read by adapter/project-assistant-state, but never
+// replay a child session's instructions or full history to the Router.
+function routerReceipt({ ticket, next, nextResult, ...receipt }) {
+  if (ticket) {
+    const {
+      ticketId, sourceEventId, batchId, channelId, topicId, senderId, senderIsBot,
+      title, scope, acknowledgement, status, createdAt, updatedAt,
+    } = ticket
+    receipt.ticket = {
+      ticketId, sourceEventId, batchId, channelId, topicId, senderId, senderIsBot,
+      title, scope, acknowledgement, status, createdAt, updatedAt,
+    }
+  }
+  if (next?.context) {
+    const { sourceEventId, batchId } = next.context
+    receipt.next = { context: { sourceEventId, batchId } }
+  }
+  if (nextResult) {
+    const { ok, error } = nextResult
+    receipt.nextResult = { ok, error }
+    // A delegated channel turn can complete even if its Worker failed to start.
+    const worker = nextResult.result?.response?.nextResult
+    if (worker?.ok === false) receipt.nextResult.worker = { ok: false, error: worker.error }
+  }
+  return receipt
+}
+
+// dispatch() returns the original recorded entry. A completed DSH turn alone
+// doesn't prove the Worker delivered a reply. Keep that proof out of the
+// serialized tool result, and fall back to the model if it isn't available.
+const deliveredReports = new WeakMap()
+
+function canConclude(entry, binding) {
+  const { tool, args, response } = entry
+  const source = textOf(binding.sourceEventId)
+  if (!source || binding.route !== 'channel' || binding.internalTurnId || response?.ok !== true || response.error) return false
+  const ids = binding.sourceEventIds
+  if (ids !== undefined && (!Array.isArray(ids) || ids.length !== 1 || ids[0] !== source)) return false
+
+  if (tool === 'worker_report') {
+    const report = response.report
+    if (binding.deliveredSourceEventId !== source || !['ready', 'waiting'].includes(args.state)
+      || report?.state !== args.state || report.ticketId !== binding.ticketId
+      || response.next || response.nextResult) return false
+    deliveredReports.set(entry, source)
+    return true
+  }
+
+  if (tool !== 'router_decide' || response.decision !== args.kind || response.duplicate !== false
+    || (args.sourceEventId && args.sourceEventId !== source)) return false
+  if (args.kind === 'accept') {
+    return response.next?.role === 'worker' && response.next.context?.sourceEventId === source
+      && response.nextResult?.ok === true && deliveredReports.get(response.nextResult.result) === source
+  }
+  return ['ignore', 'attach', 'stop'].includes(args.kind) && !response.next && !response.nextResult
+}
+
+function roleToolsFor({ bridge, getContext, record, onNext, concludeTurns }) {
   const call = async (tool, args, exec) => {
     const binding = recordOf(getContext())
+    if (binding.personalDraft && tool !== 'worker_report') throw new Error('个人代拟不能执行额外动作')
     const response = await bridge.call(tool, args, binding, exec?.signal)
     const result = await dispatchNext(response, { onNext, binding, tool, args, exec })
-    record?.({ tool, args, response: result })
+    const entry = { tool, args, response: result }
+    record?.(entry)
+    if (concludeTurns && typeof exec?.concludeTurn === 'function' && !exec.signal?.aborted && canConclude(entry, binding)) {
+      exec.concludeTurn()
+    }
     return result
   }
 
   return [
     jsonTool({
       name: 'router_decide',
+      renderValue: routerReceipt,
       description:
-        '交一条路由结论。频道级 router：accept（要带 title / scope / acknowledgement；可带 workSessionId 继续已有工作会话）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。回复模式由当前批次给出：mention（仅 @）只接受平台直接点名 Linky（addressed=true）的消息；smart（智能回复）按项目频道提示词判断，未点名但相关的内容也可以接受或 delegate。不要自行套用固定的点名/未点名规则。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
+        '交一条路由结论。频道级 router：accept（要带 title / scope；可带 workSessionId 继续已有工作会话）/ attach / stop / ignore；项目级 router（平台根会话）：delegate（带 channelId，交给频道级 router）/ attach / stop / ignore。项目级不能 accept，频道级不能 delegate。回复模式由当前批次给出：mention（仅 @）只接受平台直接点名 Linky（addressed=true）的消息；smart（智能回复）按项目频道提示词判断，未点名但相关的内容也可以接受或 delegate。不要自行套用固定的点名/未点名规则。acknowledgement 只写入工单回执，不会对外发送；router 不要调用 reply。判不清就调 router_unfinished。多事件批次请对每个 sourceEventId 逐条调用并传 sourceEventId。',
       parameters: {
         type: 'object',
         properties: {
           kind: { type: 'string', enum: ['accept', 'attach', 'stop', 'ignore', 'delegate'], description: '结论' },
           title: { type: 'string', description: 'accept 时必填：一句话说清这件事（≤160 字）' },
           scope: { type: 'string', description: 'accept 时必填：这次授权干到哪儿为止（≤1500 字）' },
-          acknowledgement: { type: 'string', description: 'accept 时给提问者的回执（≤100 词）' },
+          acknowledgement: { type: 'string', description: '可选内部回执，通常省略' },
           channelId: { type: 'string', description: 'delegate 时必填：交给哪个频道级 router' },
           channelName: { type: 'string', description: '频道展示名（可选）' },
           ticketId: { type: 'string', description: 'attach / stop 时指向那张工单' },
@@ -230,6 +294,10 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
         requireTicket(binding, 'worker_report')
         const state = textOf(value.state)
         if (!REPORT_STATES.includes(state)) throw new Error(`不认识的报告状态：${state || '(空)'}`)
+        if ((binding.personalDraft || binding.replyNeedsRevision) && (state === 'ready' || state === 'waiting') &&
+            (!binding.sourceEventId || binding.deliveredSourceEventId !== binding.sourceEventId)) {
+          throw new Error('本轮回复尚未送达。请先修正并调用 reply，确认成功后再报 ready，无法完成则报告 blocked。')
+        }
         requireText(value.summary, 'summary', 'summary 不能为空')
         return call('worker_report', value, exec)
       },
@@ -249,7 +317,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
         const value = recordOf(args)
         const binding = recordOf(getContext())
         requireTicket(binding, 'worker_reply_draft')
-        if (binding.replyAllowed === false) {
+        if (binding.replyToolEnabled === false || binding.replyAllowed === false || binding.internalTurnId) {
           throw new Error('这条事件不是明确点名 Linky 的用户消息，不能写草稿；只能使用 reply 的 suggestion 形态提交建议卡片')
         }
         if (binding.senderIsBot === true) {
@@ -324,6 +392,7 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
  *   getContext: () => Record<string, unknown>,
  *   record?: (entry: { tool: string, args: unknown, response: unknown }) => void,
  *   route?: 'project' | 'channel',
+ *   concludeTurns?: boolean,
  *   onNext?: (next: {
  *     role: 'router' | 'worker',
  *     sessionKey: string,
@@ -339,11 +408,15 @@ function roleToolsFor({ bridge, getContext, record, onNext }) {
  *   }) => Promise<unknown>,
  * }} options
  */
-export function createRoleTools({ role, bridge, getContext, record, onNext, route }) {
+export function createRoleTools({ role, bridge, getContext, record, onNext, route, concludeTurns = false }) {
   const effectiveRoute = route ?? textOf(recordOf(getContext()).route)
   const names = new Set(ROLE_TOOL_NAMES[role] ?? [])
+  if (role === 'worker' && getContext()?.personalDraft) {
+    names.clear()
+    names.add('worker_report')
+  }
   if (role === 'router' && effectiveRoute !== 'channel') names.delete('router_reply')
-  return roleToolsFor({ bridge, getContext, record, onNext }).filter((tool) => names.has(tool.name))
+  return roleToolsFor({ bridge, getContext, record, onNext, concludeTurns }).filter((tool) => names.has(tool.name))
 }
 
 /**

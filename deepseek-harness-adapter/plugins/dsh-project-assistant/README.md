@@ -245,10 +245,11 @@ starts; for a channel-targeted batch the plugin writes them itself immediately
 before starting the direct channel Router. CCE includes its Streamable HTTP MCP
 server in the batch; the plugin uses that declaration for Worker sessions only.
 The platform root project Router and internal channel Routers deliberately
-receive no CoLink MCP tools. Those Worker tools keep the current batch's first
-`sourceEventId` for CCE's source-scoped tools. The Worker's `workSessionId` is
-read from the live binding at call time, not captured when the session is
-created.
+receive no CoLink MCP tools. Worker MCP calls read `sourceEventId` and
+`workSessionId` from the live turn binding, including on follow-ups in a
+reused session. A legacy caller without a binding can infer the source from
+a single-event batch. Each ordinary Worker may use `reply` only for its
+assigned event, including for suggestions.
 
 DSH ACP's session-level `mcpServers` are mounted on the platform root Agent,
 which is the project Router, so they are not used for the Worker-only path.
@@ -262,10 +263,53 @@ not call Managed Chat on the platform session. It starts DSH, reads the
 plugin's loopback discovery file
 `<DSH_AGENT_CWD>/.aa-v2/direct-channel.json`, and POSTs the batch to the
 plugin's `/dispatch-channel` endpoint with the random loopback token. The
-plugin checks that the target channel Router is idle, writes the batch/event
-context files, and starts the internal channel Router turn. The adapter's
-acknowledgement means the channel Router turn was admitted; the channel
-Router, Worker and reply continue in the background.
+plugin checks admission and writes batch/event context files. The adapter
+acknowledges admission. The actual reply continues in the background.
+
+In v2, a single explicit public question from a human under the default
+policy can enter the Worker through the same durable channel acceptance
+used by `router_decide`. A new topic with an explicit mention requesting only
+the finished copy can take this path with the ordinary model and the same
+pre-delivery commitment checks. Resuming directly requires a single ready ticket
+for that topic, a matching recent sender and a follow-up. In smart mode a
+single unaddressed request for short wording can also skip the model Router
+under the default policy when the batch allows suggestions only. Custom rules,
+multiple events, other ambient messages, mentions of other people, files and
+ambiguous turns use the model Router. Failed admission restores the prior ledger.
+
+Personal drafts identified on either route use separate tickets per author
+and topic. Public turns and timers cannot reuse them. Project tools are limited
+to reading the current public topic, offering a card to the sender and reporting
+status. A Chinese-language preflight checks candidate text, bubble text and
+directly requested draft replies for added promises. An explicit commitment
+in the current request can authorize a matching action and time. A failed check
+requests a revision before delivery. This is a heuristic, not semantic proof.
+
+Direct dispatch and previews recognize both generations of the default
+Inbox-Outbox channel prompt by exact match. Custom instructions still use
+the channel Router. A completed short status or weekly report turn that only
+produces text gets one reminder to call the delivery tool. The reminder is
+skipped if the turn already attempted delivery or used a tool.
+
+Workers can prefetch current public evidence with their registered MCP
+tools and this turn's credentials. A topic lookup reads up to 20 replies
+with a 1.2 s deadline. A small project report can read the directory, up to
+six public channels and fourteen topics, in groups of up to three reads
+with a shared 1.8 s deadline. Partial
+project pages, mismatched sources, oversized results and unavailable tools
+fall back to the regular tool path. No cross-turn snapshot cache is used.
+For a customer delay explanation without a stated reason in a complete
+thread, the suggestion tool asks for revision if it detects an unsupported
+causal claim or missing uncertainty. It also checks both suggestion fields
+for a planned rollout described as underway. Explicit short rewrite limits
+are checked before sending. Failed checks ask the model to revise without
+truncating text. These heuristics cannot verify every factual claim.
+
+On hosts supporting `concludeTurn`, a successful single-event v2 Worker
+report after a confirmed reply can end that turn immediately. A waiting
+channel Router may do the same on receipt of the confirmed Worker result.
+Progress, errors, multi-event batches and internal messages keep normal
+model control.
 
 The endpoint also serves `GET /status` so a project-targeted batch is refused
 while a direct channel batch owns the single `current-batch.json`. Concurrent
@@ -293,10 +337,9 @@ tool rejects user-visible replies in that turn, while `agent_message` remains
 available. Internal messages are processed serially and are not a substitute
 for the Worker's final CoLink reply.
 
-Current limits: Worker MCP calls use the first source event of the current
-machine batch, and the plugin keeps using CCE's `/mcp` through its own small
-MCP client for that context. The page/configuration backend and a full
-target-to-session binder remain outside this plugin.
+For a Timer turn containing several events for one work session, MCP uses
+the first Timer event as its source. The Worker may use `reply` for any
+event assigned to this turn, subject to that event's grant.
 
 ## Status
 
@@ -307,6 +350,33 @@ for machine ingress, the Worker-only fixed `reply`, and the CCE MCP platform too
 session binder, selected-connector remote E2E, and real CoLink installation
 are still outside the verified scope. Without `PROJECT_ASSISTANT_CCE_URL`, v1
 role-tool calls fail with a clear "bridge disabled" error.
+
+## Local conversation evaluation
+
+Run from this plugin directory on Node 24+. The opt-in runner sends synthetic
+events, prompts and tool schemas to the local Magpie gateway at
+`http://127.0.0.1:3425/v1/chat/completions`. It makes real model calls.
+The default model is `huawei-usage/volcengine/deepseek-v4.1-flash`.
+
+```sh
+node scripts/eval-local.mjs
+node scripts/eval-local.mjs greeting mixed custom
+```
+
+Set `EVAL_MODEL` or `EVAL_CHANNEL_PROMPT` to compare another local model or
+project instruction. The runner uses the revised Inbox-Outbox default prompt.
+The custom-instruction scenario always supplies its own prompt.
+
+The test uses the real channel dispatch endpoint, role prompts, ticket engine
+and reply tool. A bounded Chat Completions loop stands in for DSH. Each case
+starts with an empty workspace. Topic reads, CCE callbacks and sending are
+local fixtures. Only `file` and `missing` simulate a file reader. The current
+CoLink app identity cannot read file contents, as modeled by `no-reader`.
+
+Each line reports one scenario's decisions, calls and visible output. A failed
+check sets a nonzero exit status. Read the responses as well. The checks
+cover routing, tool usage, selected content and length constraints, not every
+factual claim, real permissions, multi-turn DSH behavior or delivery latency.
 
 ## Tests
 

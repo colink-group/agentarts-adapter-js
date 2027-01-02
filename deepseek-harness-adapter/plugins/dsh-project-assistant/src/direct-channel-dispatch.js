@@ -18,6 +18,7 @@ import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import {
+  ProjectTicketEngine,
   adoptWorkSessionEvents,
   channelRouterPromptBatch,
   readTicket,
@@ -25,6 +26,7 @@ import {
   timerWorkerPrompt,
 } from './ticket-engine.js'
 import { readV2Config, V2_STATE_DIR } from './v2-config.js'
+import { directQuestion } from './direct-question.js'
 
 export const DIRECT_DISPATCH_DISCOVERY = 'direct-channel.json'
 
@@ -346,6 +348,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
       const workSessionId = textOf(dispatch.target.key.workSessionId)
       let ticket = null
       let prompt
+      let question
       if (isWorkSession) {
         ticket = await readTicket(baseDir, dispatch.installationId, workSessionId)
         if (!ticket) {
@@ -386,8 +389,13 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           baseDir,
           dispatch.installationId,
           channelId,
+          undefined,
+          dispatch.events,
+          dispatch.events.length === 1 && dispatch.events[0].eventType === 'channel'
+            ? textOf(dispatch.events[0].sender?.userId) : undefined,
         )
-        prompt = channelRouterPromptBatch(
+        question = directQuestion(dispatch, workSessions)
+        if (!question) prompt = channelRouterPromptBatch(
           dispatch.events,
           dispatch.batchId,
           dispatch.routerInstructions,
@@ -400,7 +408,16 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           },
         )
       }
-      const result = await sessions.start(isWorkSession ? {
+      let result
+      if (question) {
+        const engine = new ProjectTicketEngine({ baseDir, config: v2 })
+        result = await engine.startQuestion(dispatch, question, next => sessions.start({
+          ...next,
+          setupBatch: dispatch,
+          entrySessionId: dispatch.sessionId,
+          beforeStart: () => writeBatchContext(baseDir, dispatch),
+        }))
+      } else result = await sessions.start(isWorkSession ? {
         role: 'worker',
         sessionKey: `worker:${workSessionId}`,
         prompt,
@@ -412,6 +429,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
           channelId,
           topicId: textOf(dispatch.events[0].topicId) || textOf(ticket.topicId) || null,
           sourceEventId: dispatch.events[0].sourceEventId,
+          sourceEventIds: dispatch.events.map((event) => event.sourceEventId),
           senderId: ticket.senderId,
           senderIsBot: ticket.senderIsBot === true,
           senderName: '',
@@ -495,7 +513,7 @@ export function startDirectChannelDispatch({ ctx, baseDir, sessions, log = {} })
       send(response, 200, {
         ok: true,
         started: true,
-        duplicate: false,
+        duplicate: result.duplicate === true,
         sessionId: result.sessionId,
       })
     } catch (error) {

@@ -165,6 +165,31 @@ test('reuses the same internal session for repeated dispatches', async (t) => {
   assert.equal(agents.live.get(first.sessionId).messages.length, 2)
 })
 
+test('Worker setup sees its assigned event before MCP discovery on create and resume', async (t) => {
+  const sources = []
+  const { agents, sessions } = fixture(t, (binding) => sources.push(binding.sourceEventId))
+  const request = { role: 'worker', sessionKey: 'worker:ticket', prompt: 'work' }
+  const initial = await sessions.dispatch({ ...request, context: { sourceEventId: 'event-2' } })
+  assert.ok(initial.ok)
+  agents.persist(initial.sessionId)
+  const resumed = await sessions.start({ ...request, context: { sourceEventId: 'timer-event' } })
+  assert.ok(resumed.ok)
+  await resumed.done
+  assert.deepEqual(sources, ['event-2', 'timer-event'])
+})
+
+test('a host exposing different context proxies registers tools just once per agent', async (t) => {
+  const { agents, sessions, bindings } = fixture(t)
+  const create = agents.create.bind(agents)
+  agents.create = options => create({
+    ...options, setup: ctx => options.setup(new Proxy(ctx, {})),
+  })
+  const request = { role: 'worker', sessionKey: 'worker:test', prompt: 'follow up' }
+  await sessions.dispatch(request)
+  await sessions.dispatch(request)
+  assert.equal(bindings.length, 1)
+})
+
 test('one runtime instance serves multiple router and worker sessions', async (t) => {
   const { agents, sessions } = fixture(t)
   const [router, worker] = await Promise.all([
@@ -278,6 +303,29 @@ test('reports a missing agents service as a normal turn failure', async () => {
   const result = await sessions.dispatch({ role: 'router', sessionKey: 'r1', prompt: 'x' })
   assert.equal(result.ok, false)
   assert.match(result.error, /agents/)
+})
+
+test('remind a text-only report once but never retry tools, interrupted turns or ambiguous sends', async t => {
+  for (const mode of ['plain', 'tool', 'aborted', 'attempted', 'delivered', 'standard']) {
+    const { agents, sessions } = fixture(t)
+    const request = { role: 'worker', sessionKey: 'worker:brief', prompt: 'report', installationId: 'inst' }
+    const created = await sessions.start(request)
+    await created.done
+    const agent = agents.get(created.sessionId)
+    const context = { sourceEventId: 'evt', quickReportSource: 'evt' }
+    if (mode === 'attempted') context.replyAttempted = true
+    if (mode === 'delivered') context.deliveredSourceEventId = 'evt'
+    if (mode === 'standard') delete context.quickReportSource
+    const followup = agent.followup.bind(agent)
+    agent.followup = message => {
+      if (mode === 'tool') agent.session.events.push({ type: 'tool/call' })
+      followup(message)
+      if (mode === 'aborted') agent.session.events.at(-1).data.reason.kind = 'cancelled'
+    }
+    await (await sessions.start({ ...request, context })).done
+    assert.equal(agent.messages.length, mode === 'plain' ? 3 : 2, mode)
+    if (mode === 'plain') assert.match(agent.messages.at(-1).content[0].text, /reply.*evt/)
+  }
 })
 
 test('start queues a turn without waiting and reports the same session busy', async (t) => {

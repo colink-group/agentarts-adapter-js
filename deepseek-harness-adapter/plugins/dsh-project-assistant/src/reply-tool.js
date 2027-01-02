@@ -13,6 +13,8 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { workerSourceEventIds } from './current-batch.js'
+import { checkReply, formatWeeklyReport, selectSuggestion } from './reply-checks.js'
 import { jsonTool, requireText, textOf } from './tools.js'
 import { V2_REPLY_TOOL_NAME, V2_STATE_DIR } from './v2-config.js'
 
@@ -163,12 +165,12 @@ export function createReplyTool({
   return jsonTool({
     name: V2_REPLY_TOOL_NAME,
     description:
-      'Worker 的最终回复工具：直接发言用 message；建议卡片用 suggestion。两种形态都经 CCE 的 reply 接口进入 Outbox，建议卡片不是独立的 MCP 工具。sourceEventId 必须是本批次事件里的 ID；message 只在当前批次允许直接发言且该事件明确点名 Linky 时可用；suggestion 只在当前批次启用建议卡片时可用：items 是点击后填入输入框的详细文本（1–3 条，每条 1–500 字），summaries 是气泡上显示的摘要（与 items 一一对应，每条 1–24 字，过长会报错而不是截断）。发送建议卡片时由 Linky 自己判断话题里哪些相关人类参与者需要收到，把他们的 CoLink 用户 ID 填进 recipients（1–50 个、去重）；先用 colink_read_topic、colink_read_channel 或 colink_list_members 查看话题参与者，不要填机器人、Linky 自己或无关成员；不传 recipients 时只发给来源发送者。from 由 AA 服务端注入，不要自行填写；每个 sourceEventId 只允许一条最终 reply。',
+      '每个 sourceEventId 只提交一次最终 reply，目标由服务端确定。直接发言用 message，仅限本轮允许发言的点名事件。待选发言用 suggestion，仅限已启用建议卡片时。为发言人代拟默认省略 recipients。多人确需建议时，由 Linky 自己判断，用 colink_read_topic 等核实收件人，只选相关人类成员。',
     parameters: {
       type: 'object',
       properties: {
         sourceEventId: { type: 'string', description: '本批次事件的 sourceEventId' },
-        message: { type: 'string', description: '要直接发出的最终回复正文；与 suggestion 二选一' },
+        message: { type: 'string', description: '直接发出的最终回复，与 suggestion 二选一。汇报时只写有成员进度依据的工作项，排除仅有提问和助手回答的话题。' },
         suggestion: {
           type: 'object',
           description: '建议卡片内容；与 message 二选一，只把卡片发给 recipients 指定的参与者（不传则来源发送者），不发送消息。items 是完整详细文本，summaries 是气泡摘要，二者一一对应。',
@@ -178,21 +180,21 @@ export function createReplyTool({
               minItems: 1,
               maxItems: 3,
               items: { type: 'string', minLength: 1, maxLength: 500 },
-              description: '1–3 条推荐发言的完整详细文本，每条 1–500 字；点击对应气泡后填入输入框',
+              description: '点击气泡后填入输入框的发言。默认只给 1 条，明确要求多版时最多 3 条，每条 1–500 字。同一事实只说一次，保留计划和待确认等限定。不替人承诺。延期说明要写清计划调整。仅有风险记录时写“具体原因待确认”，对客户省略内部风险和人名，不能暗示因果。',
             },
             summaries: {
               type: 'array',
               minItems: 1,
               maxItems: 3,
               items: { type: 'string', minLength: 1, maxLength: 24 },
-              description: '与 items 一一对应的气泡摘要，每条 1–24 字；过长会报错，不会自动截断',
+              description: '必填字符串数组，每条正文配一个能独立看懂的按钮，1–24 字。写动作和具体事项，保留未定、计划等限定。不要描述写作技巧或只写版本、语气。',
             },
             recipients: {
               type: 'array',
               minItems: 1,
               maxItems: MAX_RECIPIENTS,
               items: { type: 'string' },
-              description: '需要收到建议卡片的参与者 CoLink 用户 ID（1–50 个，去重）；由 Linky 自己判断话题里哪些相关人类参与者应收到，不传则只发给来源发送者',
+              description: '不传则只发给来源发送者。需要卡片的人类成员 ID（1–50 个，去重）。代拟消息的读者无需收到卡片。',
             },
             mention: {
               type: 'object',
@@ -226,6 +228,10 @@ export function createReplyTool({
       }
       const sourceEventId = textOf(value.sourceEventId)
       if (!sourceEventId) throw new Error('sourceEventId 不能为空')
+      const assigned = workerSourceEventIds(context)
+      if ((context.role === 'worker' || assigned.length) && !assigned.includes(sourceEventId)) {
+        throw new Error('sourceEventId 不属于当前 Worker 回合，请使用本轮事件的源事件 ID')
+      }
       const hasMessage = value.message !== undefined && value.message !== null
       const hasSuggestion = value.suggestion !== undefined && value.suggestion !== null
       if (hasMessage && hasSuggestion) {
@@ -244,10 +250,28 @@ export function createReplyTool({
           throw new Error('当前批次没有启用建议卡片，不能使用 suggestion')
         }
       }
-      const suggestion = hasSuggestion ? parseSuggestion(value.suggestion) : null
-      const message = hasMessage ? String(value.message) : null
+      const single = context.singleSuggestion && context.sourceEventId === sourceEventId && !context.sourceEventIds
+      const suggestion = hasSuggestion ? selectSuggestion(parseSuggestion(value.suggestion), single) : null
+      if (context.personalDraft === true && suggestion?.recipients &&
+          (suggestion.recipients.length !== 1 || suggestion.recipients[0] !== context.senderId)) {
+        throw new Error('尚未发送。个人代拟只能给当前发言人，请省略 suggestion.recipients 后重新调用 reply。')
+      }
+      const message = hasMessage ? formatWeeklyReport(context, sourceEventId, String(value.message)) : null
+      try {
+        checkReply(context, sourceEventId, message, suggestion)
+      } catch (error) {
+        if (suggestion || context.draftConstraints || context.quickReportSource === sourceEventId) context.replyNeedsRevision = true
+        throw error
+      }
       const target = await readEventTarget(baseDir, sourceEventId)
-      if (hasMessage && target.replyAllowed === false) {
+      if (context.batchId && target.batchId && context.batchId !== target.batchId) {
+        throw new Error('事件目标 batchId 与当前 Worker 回合不一致')
+      }
+      if (context.installationId && target.installationId && context.installationId !== target.installationId) {
+        throw new Error('事件目标 installationId 与当前 Worker 回合不一致')
+      }
+      if (hasMessage && (target.replyAllowed === false
+        || (sourceEventId === context.sourceEventId && context.replyAllowed === false))) {
         throw new Error('该事件不是明确点名 Linky 的用户消息，不能直接发言；可改用 suggestion 提交建议卡片（若已启用）')
       }
       const aaInstanceId = String(target.aaInstanceId ?? config.aaInstanceId ?? '').trim()
@@ -257,6 +281,7 @@ export function createReplyTool({
       const signal = exec?.signal ? AbortSignal.any([exec.signal, timeout]) : timeout
       let response
       try {
+        context.replyAttempted = true
         response = await fetch(`${config.appServiceUrl}/agent/v1/replies`, {
           method: 'POST',
           headers: {
@@ -313,6 +338,12 @@ export function createReplyTool({
       }
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         throw new Error('CCE reply must return a JSON object')
+      }
+      // CCE acknowledged this event. A later terminal report can now
+      // conclude the model turn. Never carry a receipt across turn changes.
+      if (context.sourceEventId === sourceEventId && body.ok !== false && !body.error) {
+        context.deliveredSourceEventId = sourceEventId
+        delete context.replyNeedsRevision
       }
       return body
     },
