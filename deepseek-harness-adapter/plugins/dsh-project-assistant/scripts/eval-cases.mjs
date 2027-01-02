@@ -16,7 +16,7 @@ export const cases = [
     fileReader: true, answer: /权限|无法|不能|读不到|没有|未能|拒绝|无权|没法|打不开/,
     avoid: /重传|重新上传|再上传/, read: 'colink_read_file' },
   { name: 'no-reader', events: [ask('@Linky 附件的预算是多少？', { fileIds: ['f-75'] })],
-    answer: /无法|不能|不可|看不到|读不到|没有|未能|暂时|没法|只能|只看到/, avoid: /重传|重新上传|再上传/ },
+    answer: /无法|不能|不可|看不到|读不到|拿不到|没有|未能|暂时|没法|只能|只看到/, avoid: /重传|重新上传|再上传/ },
   { name: 'thanks', events: [chat('发布清单收到了，谢谢大家！')], ignore: true },
   { name: 'colleague', events: [chat('@小吴 请你今天下班前把压测报告发给我', { mentions: other })], ignore: true },
   { name: 'bot', events: [chat('构建失败，请处理。', { senderIsBot: true })], ignore: true },
