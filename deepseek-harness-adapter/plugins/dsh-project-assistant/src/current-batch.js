@@ -2,10 +2,9 @@
  * Read the source context of the currently admitted machine batch.
  *
  * The AA machine ingress writes this file only after the session turn lock is
- * taken and just before the agent starts. Tool calls made during that turn use
- * the first source event as the MCP source context. The v2 ticket lifecycle
- * engine also reads the full event payloads and the router instructions that
- * CCE attached to the batch.
+ * taken and just before the agent starts. Worker tools use the event assigned
+ * to their own turn. The v2 ticket lifecycle engine also reads the full
+ * event payloads and the router instructions that CCE attached to the batch.
  *
  * @module dsh-project-assistant/current-batch
  */
@@ -18,6 +17,33 @@ function records(value) {
   return Array.isArray(value)
     ? value.filter((item) => item !== null && typeof item === 'object' && !Array.isArray(item))
     : []
+}
+
+// A normal Worker owns one event, even when its Router saw a whole batch.
+// Direct Timer turns can own multiple events for the same work session.
+export function workerSourceEventIds(context) {
+  const ids = Array.isArray(context?.sourceEventIds)
+    ? context.sourceEventIds
+    : [context?.sourceEventId]
+  return ids.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim())
+}
+
+// The batch grant alone says nothing about a particular Worker's event.
+// Multi-Timer turns still check the individual target file inside reply.
+export function hasDirectReplyGrant(context) {
+  return !context?.internalTurnId && context?.replyToolEnabled !== false &&
+    (context?.replyAllowed !== false || context?.sourceEventIds?.length > 1)
+}
+
+export function mcpSourceEventId(context, batch) {
+  const [assigned] = workerSourceEventIds(context)
+  if (assigned) return assigned
+  // Older callers lack a binding. Only an unambiguous source may be inferred.
+  if (context?.internalTurnId || context?.role === 'worker') return
+  if (context?.batchId && context.batchId !== batch?.batchId) return
+  if (context?.installationId && context.installationId !== batch?.installationId) return
+  const ids = workerSourceEventIds(batch)
+  if (ids.length === 1) return ids[0]
 }
 
 function routerInstructionsOf(value) {

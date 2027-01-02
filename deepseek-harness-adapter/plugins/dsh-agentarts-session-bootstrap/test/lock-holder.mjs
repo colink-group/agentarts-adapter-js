@@ -1,12 +1,14 @@
 import { BootstrapState, bootstrapSession } from '../index.mjs'
 
 // Hold a real bootstrap request at an await point until the test kills us.
-// Keeping the IPC channel referenced also keeps the pending promise alive.
+// Retain the resolver through IPC so GC cannot collect the suspended
+// bootstrap and release its SQLite lock before the parent kills us.
 const [directory, phase] = process.argv.slice(2)
 function pause() {
-    process.on('message', () => {})
-    process.send(phase)
-    return new Promise(() => {})
+    return new Promise(resolve => {
+        process.once('message', resolve)
+        process.send(phase)
+    })
 }
 
 const services = phase === 'startup' || phase === 'flush'

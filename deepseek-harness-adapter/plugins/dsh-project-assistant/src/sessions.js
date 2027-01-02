@@ -71,10 +71,29 @@ function readEvents(session, fromSeq) {
   return []
 }
 
+// A model can finish by emitting plain assistant text. It is invisible on
+// the direct channel. Only a completed turn with *no tool calls* can be
+// reminded once. Never replay an ambiguous delivery or interrupted turn.
+async function skippedReply(agent, binding, fromSeq) {
+  const source = binding.sourceEventId
+  if (typeof fromSeq !== 'number' || !source || binding.deliveredSourceEventId ||
+      binding.replyAttempted || (binding.quickReportSource !== source && binding.quickBriefSource !== source)) return false
+  try {
+    const events = await readEvents(agent.session, fromSeq)
+    if (!Array.isArray(events) || events.some(event => event.type === 'tool/call' || event.type === 'tool/result')) return false
+    const ended = events.filter(event => event.type === 'turn/end')
+    return ended.length === 1 && ended[0].data?.reason?.kind === 'completed' &&
+      events.some(event => event.type === 'assistant/message' && extractText(event.data?.message).trim())
+  } catch {
+    return false
+  }
+}
+
 export class ProjectSessions {
   #ctx
   #config
   #setup
+  #preview
   #resolve
   #beginTurn
   #onEvict
@@ -93,6 +112,7 @@ export class ProjectSessions {
    *   ctx: object,
    *   config: { sessionPrefix: string, workspaceRoot: string, turnTimeoutMs: number },
    *   setup?: (agentCtx: object, binding: Record<string, unknown>) => unknown,
+   *   preview?: (binding: object, signal?: AbortSignal) => Promise<string>,
    *   resolve?: (key: string) => unknown,
    *   beginTurn?: (key: string) => void,
    *   onEvict?: (key: string) => void,
@@ -103,6 +123,7 @@ export class ProjectSessions {
     ctx,
     config,
     setup,
+    preview,
     resolve = () => null,
     beginTurn = () => {},
     onEvict = () => {},
@@ -111,6 +132,7 @@ export class ProjectSessions {
     this.#ctx = ctx
     this.#config = config
     this.#setup = setup
+    this.#preview = preview
     this.#resolve = resolve
     this.#beginTurn = beginTurn
     this.#onEvict = onEvict
@@ -195,6 +217,7 @@ export class ProjectSessions {
     context = {},
     entrySessionId = null,
     timeoutMs,
+    setupBatch,
     beforeStart,
   }) {
     const key = buildSessionKey({
@@ -226,7 +249,7 @@ export class ProjectSessions {
         release()
       }
       try {
-        const entry = await this.#session(binding)
+        const entry = await this.#session(binding, setupBatch ? { ...context, setupBatch } : context)
         entry.lastUsedAt = Date.now()
         if (entry.busy) {
           const error = `会话 ${binding.key} 的上一轮仍未结束，暂不投递新消息`
@@ -236,8 +259,10 @@ export class ProjectSessions {
         this.#beginTurn(key)
         if (typeof beforeStart === 'function') await beforeStart()
         this.#applyTurnContext(binding, { context: recordOf(context) })
-        const text = dispatchPrompt(prompt, binding)
+        const text = await this.#turnPrompt(prompt, binding)
         const agent = entry.agent
+        const fromSeq = agent.session?.seq
+        let expired = false
         try {
           agent.followup?.(userMessage(text))
         } catch (error) {
@@ -248,6 +273,13 @@ export class ProjectSessions {
         }
         const idle = (async () => {
           await (agent.whenIdle ? agent.whenIdle() : Promise.resolve())
+          if (!expired && await skippedReply(agent, binding, fromSeq) && !expired) {
+            agent.followup(userMessage(
+              '刚才的普通文本没有发到原话题。请直接调用 reply，sourceEventId 使用 ' +
+              binding.sourceEventId + '，message 填核对后的完整正文。成功后才用 worker_report 报 ready。',
+            ))
+            await agent.whenIdle()
+          }
         })()
         const busy = idle.then(() => {}, (error) => {
           this.#log(`会话 ${binding.key} 回合失败：${error?.message ?? error}`)
@@ -267,6 +299,7 @@ export class ProjectSessions {
           Number(timeoutMs) || this.#config.turnTimeoutMs,
         )
         const timer = setTimeout(() => {
+          expired = true
           try {
             agent.cancel?.({
               kind: 'hook',
@@ -340,6 +373,18 @@ export class ProjectSessions {
     })
   }
 
+  async #turnPrompt(prompt, binding, signal) {
+    const text = dispatchPrompt(prompt, binding)
+    if (!this.#preview || binding.role !== 'worker') return text
+    try {
+      const preview = await this.#preview(binding, signal)
+      return preview ? text + '\n\n' + preview : text
+    } catch {
+      // Optional enrichment must never prevent dispatch or grant extra tools.
+      return text
+    }
+  }
+
   async #turn(binding, request) {
     const { prompt, timeoutMs, signal } = request
     const agents = this.#agentRegistry()
@@ -364,7 +409,7 @@ export class ProjectSessions {
     }
 
     try {
-      const entry = await this.#session(binding)
+      const entry = await this.#session(binding, request.context)
       entry.lastUsedAt = Date.now()
       const agent = entry.agent
       if (entry.busy) {
@@ -384,7 +429,8 @@ export class ProjectSessions {
 
       // Safe now: no previous turn of this session is using the shared binding.
       this.#applyTurnContext(binding, request)
-      const text = dispatchPrompt(prompt, binding)
+      const text = await this.#turnPrompt(prompt, binding, signal)
+      signal?.throwIfAborted()
       const fromSeq = typeof agent.session?.seq === 'number' ? agent.session.seq : undefined
       const budget = Math.max(
         MIN_TURN_TIMEOUT_MS,
@@ -460,13 +506,18 @@ export class ProjectSessions {
     }
   }
 
-  async #session(binding) {
+  async #session(binding, context) {
     const key = binding.key
     const agents = this.#agentRegistry()
     if (typeof agents?.create !== 'function') throw new Error('宿主没有提供 agents 会话工厂')
 
     const existing = this.#sessions.get(key)
     if (existing && typeof agents.get !== 'function') return existing
+    // MCP discovery runs during create/resume. A live turn still owns its
+    // binding until it settles, so leave a busy Worker's context untouched.
+    if (binding.role === 'worker' && !existing?.busy) {
+      this.#applyTurnContext(binding, { context })
+    }
     const live = await this.#liveAgent(key, agents)
     if (live) return this.#adopt(key, live, binding)
     if (existing) this.#sessions.delete(key)
@@ -474,10 +525,11 @@ export class ProjectSessions {
     await this.#makeRoom()
     this.#ensureWorkspaceDir(binding.role)
     const agentOptions = this.#agentOptions()
+    let setupRan = false
     const setup = this.#setup
       ? async (agentCtx) => {
           await this.#setup(agentCtx, binding)
-          if (agentCtx && typeof agentCtx === 'object') this.#prepared.add(agentCtx)
+          setupRan = true
         }
       : undefined
     const options = {
@@ -517,7 +569,10 @@ export class ProjectSessions {
       }
     }
     if (!agent) throw new Error(`宿主没有返回会话 ${key} 的 agent`)
-    await this.#prepare(agent, binding, true)
+    // DSH can wrap the same registry in different setup and agent.ctx proxies.
+    // Register once per live agent, including after a successful resume.
+    if (setupRan) this.#prepared.add(agent)
+    else await this.#prepare(agent, binding, true)
     const entry = { agent, binding, busy: null, handle, lastUsedAt: Date.now() }
     this.#sessions.set(key, entry)
     return entry
@@ -598,13 +653,13 @@ export class ProjectSessions {
   async #prepare(agent, binding, fresh) {
     if (!this.#setup) return
     const agentCtx = agent?.ctx && typeof agent.ctx === 'object' ? agent.ctx : null
-    if (agentCtx && this.#prepared.has(agentCtx)) return
+    if (this.#prepared.has(agent)) return
     if (!agentCtx) {
       if (fresh) return
       throw new Error('宿主返回的活会话没有 agent.ctx，无法挂载项目助手工具')
     }
     await this.#setup(agentCtx, binding)
-    this.#prepared.add(agentCtx)
+    this.#prepared.add(agent)
   }
 
   #agentOptions() {

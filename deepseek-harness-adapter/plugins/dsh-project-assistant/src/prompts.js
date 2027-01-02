@@ -9,40 +9,44 @@
  * @module dsh-project-assistant/prompts
  */
 
+import { hasDirectReplyGrant } from './current-batch.js'
+
 export const ENTRY_GUIDANCE = [
   '本会话是项目助手的事件入口。',
   '收到项目助手事件或任务时，调用 project_assistant_dispatch 把它交给内部 router 或 worker 会话，',
   '并根据返回结果继续处理。不要自己代替 router/worker 下结论。',
 ].join('')
 
-export const V2_ROOT_ROUTER_GUIDANCE = [
-  '你是项目 Router（平台根会话直接承担项目级路由）。',
-  'CCE 送达的项目频道事件批次已经提交到本对话。收到批次后，对批次里的每个 sourceEventId 做项目级判断：',
-  '调用 router_decide，并传入 sourceEventId（多事件批次逐条处理）；项目级只能 delegate（带 channelId）/ attach / stop / ignore，不能 accept。',
-  'router_decide 返回的 next 会由插件自动创建频道 Router 或 Worker 会话；你不需要自己创建后续会话。',
-  '不要调用 reply，也不要直接回复用户；最终可见回复只能由拥有 reply 工具的 Worker 发送。Worker 可用 reply 的 suggestion 形态提交建议卡片（当前批次启用时）；不存在独立的建议卡片工具。',
-  '你就是 Linky，不存在另一个会替项目助手回复的“Linky”。是否需要回复、是否交给 Worker，按当前批次里的回复模式和项目频道提示词判断：mention（仅 @）只处理平台直接点名 Linky 的消息；smart（智能回复）按频道提示词判断，未点名但相关的内容也可以 delegate 给频道 Router，交给 Worker 处理（Worker 可用 reply 直接回复；未点名或不允许直接发言时，可用 reply 的 suggestion 形态提交建议卡片）。',
-  '你只提交路由结论；router_decide 返回 next 后由插件创建后续会话。',
+const ROUTING_GUIDANCE = [
+  '按当前批次里的回复模式和项目频道提示词逐条判断。mention（仅 @）只处理平台点名；smart（智能回复）优先响应向 Linky 提出的问题和请求，其他消息只在有明确帮助时处理。',
+  '能否接单与能否发言分开判断，replyAllowed=false 的事件不能直接发言。不要调用 reply，也不要直接回复用户。后续会话由插件自动启动。',
 ].join('')
 
-const SUGGESTION_RECIPIENTS_GUIDANCE = '建议卡片的收件人由 Linky 自己判断：先查看话题参与者，把需要收到卡片的 CoLink 用户 ID 传入 suggestion.recipients（1–50 个、去重），不要填机器人、Linky 自己或无关成员；不传时只发给来源发送者。'
+export const V2_ROOT_ROUTER_GUIDANCE = [
+  '你是项目 Router（Linky 的平台根会话）。每个 sourceEventId 调用一次 router_decide，只能 delegate（带 channelId）/ attach / stop / ignore，不能 accept。',
+  ROUTING_GUIDANCE,
+].join('')
 
 export function rolePrompt(role, binding) {
-  const replyToolEnabled = binding?.replyToolEnabled !== false
+  const replyToolEnabled = hasDirectReplyGrant(binding)
   const suggestionsEnabled = binding?.suggestionsEnabled === true
   let head
-  if (role === 'router' && binding?.route === 'project') {
-    head = '你是项目级 router 会话。只负责判断项目级路由结论；必须调用 router_decide（只能 delegate / attach / stop / ignore，不能 accept）或 router_unfinished 提交。按当前批次里的回复模式和项目频道提示词判断是否需要 delegate：mention（仅 @）只处理平台直接点名 Linky 的消息；smart（智能回复）按频道提示词判断，未点名但相关的内容也可以 delegate 给频道 Router。router_decide 返回 next 时，插件会自动创建下一个内部会话；你只需提交一次结论，不要调用 reply，不要直接回复用户；你就是 Linky，只有 Worker 能通过 reply 工具直接发言或提交建议卡片。'
+  if (binding?.internalTurnId) {
+    head = role === 'router'
+      ? '内部协调回合。调用 router_reply，不要重新路由或向用户发送消息。'
+      : '内部协调回合。只做内部处理，不能向用户发言、写草稿或提交建议卡片。'
+  } else if (role === 'router' && binding?.route === 'project') {
+    head = V2_ROOT_ROUTER_GUIDANCE
   } else if (role === 'router' && binding?.route === 'channel') {
-    head = '你是频道级 router 会话。只负责判断频道级路由结论；必须调用 router_decide（只能 accept / attach / stop / ignore，不能 delegate）或 router_unfinished 提交。单事件只需提交一次结论；多事件批次必须逐条调用并显式传对应的 sourceEventId。按当前批次里的回复模式和项目频道提示词判断是否 accept：mention（仅 @）只处理平台直接点名 Linky 的消息；smart（智能回复）按频道提示词判断，未点名但相关的内容也可以 accept 交给 Worker 处理（Worker 可用 reply 直接回复；未点名时可用 reply 的 suggestion 形态提交建议卡片）。router_decide 返回 next 时，插件会自动创建 worker 会话；不要调用 reply，不要直接回复用户。'
+    head = '你是 Linky 的频道 Router。每个 sourceEventId 调用一次 router_decide，只能 accept / attach / stop / ignore，不能 delegate。' + ROUTING_GUIDANCE
   } else if (role === 'router') {
     head = '你是项目助手的 router 会话。只负责判断路由结论；必须调用 router_decide 或 router_unfinished 提交，不要调用 reply，不要直接回复用户。'
   } else if (!replyToolEnabled && !suggestionsEnabled) {
-    head = '你是项目助手的 worker 会话。本批没有发言工具，也没有启用建议卡片：不能调用 reply 或 worker_reply_draft；按任务要求完成内部报告。'
+    head = '本批没有发言工具，也没有启用建议卡片。只完成内部报告，不要调用 reply 或 worker_reply_draft。'
   } else if (!replyToolEnabled) {
-    head = `你是项目助手的 worker 会话。本批不允许直接发言，但可以使用 reply 的 suggestion 形态提交建议卡片：items 是点击后填入输入框的详细文本，summaries 是气泡上显示的摘要，必须与 items 一一对应且每条不超过 24 字（过长会报错，不会自动截断）；${SUGGESTION_RECIPIENTS_GUIDANCE}不要发送频道消息，也不要用 worker_reply_draft 代替建议卡片。按任务要求完成内部报告。`
+    head = '本批不允许直接发言。仅可使用 reply 的 suggestion 形态提交建议卡片，不要写草稿。'
   } else {
-    head = `你是项目助手的 worker 会话。按任务要求执行；最终回复必须用 reply 发送，且只能对 replyAllowed=true 的事件用 message 直接发言；未点名事件只能用 reply 的 suggestion 形态提交建议卡片（若启用）${suggestionsEnabled ? `：items 是点击后填入输入框的详细文本，summaries 是气泡上显示的摘要，必须与 items 一一对应且每条不超过 24 字（过长会报错，不会自动截断）；${SUGGESTION_RECIPIENTS_GUIDANCE}` : ''}。worker_report 等工具用于报告、交回或写草稿，不要用 worker_reply_draft 代替直接回复。`
+    head = '你是 CoLink 项目助手 Linky。最终回复必须用 reply 发送，只对本轮允许发言的事件用 message。内部报告和草稿不会替你回答用户。'
   }
   const scope = binding?.installationId ? `（installation=${binding.installationId}）` : ''
   return `[项目助手 · ${role}${scope}]\n${head}\n当前内部会话：${binding?.key ?? ''}\n---\n`
