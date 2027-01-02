@@ -374,6 +374,13 @@ export function loadAdapterConfig(options: LoadConfigOptions = {}): AdapterConfi
       provider: 'agentarts-model',
       name: modelName,
       protocol,
+      // Bare DeepSeek IDs already default to off in the upstream profile.
+      // Gateway-prefixed IDs keep the original default for all other turns.
+      ...(protocol === 'openai-completions' && /\/deepseek-[^/]+$/i.test(modelName) ? {
+        ...(env['DSH_DEEPSEEK_QUICK_DRAFT'] === '1' ? { quickDraft: true as const } : {}),
+        ...(env['DSH_DEEPSEEK_QUICK_REPORT'] === '1' ? { quickReport: true as const } : {}),
+        ...(env['DSH_DEEPSEEK_QUICK_BRIEF'] === '1' ? { quickBrief: true as const } : {}),
+      } : {}),
       ...(inputModalities.length ? { inputModalities: [...new Set(inputModalities)] } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(apiKey ? { apiKey } : {}),
@@ -441,6 +448,9 @@ export function buildChildEnv(
   Object.assign(env, readInstrumentationChildEnv(parentEnv));
 
   env['DSH_HOME'] = config.dsh.dshHome;
+  if (config.model.quickDraft) env['DSH_QUICK_DRAFT_MODEL'] = config.model.name;
+  if (config.model.quickReport) env['DSH_QUICK_REPORT_MODEL'] = config.model.name;
+  if (config.model.quickBrief) env['DSH_QUICK_BRIEF_MODEL'] = config.model.name;
   env['DSH_AGENTS_HOME'] = parentEnv['DSH_AGENTS_HOME'] ?? join(config.dsh.dshHome, 'agents-home');
   env['DSH_TELEMETRY_DISABLED'] = parentEnv['DSH_TELEMETRY_DISABLED'] ?? '1';
   const modelApiKey = credentials?.modelApiKey ?? config.model.apiKey;

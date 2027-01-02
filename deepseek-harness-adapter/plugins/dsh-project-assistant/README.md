@@ -287,9 +287,36 @@ requests a revision before delivery. This is a heuristic, not semantic proof.
 
 Direct dispatch and previews recognize both generations of the default
 Inbox-Outbox channel prompt by exact match. Custom instructions still use
-the channel Router. A completed short status or weekly report turn that only
-produces text gets one reminder to call the delivery tool. The reminder is
-skipped if the turn already attempted delivery or used a tool.
+the channel Router.
+
+For gateway-prefixed DeepSeek Chat Completions model IDs, three independent
+switches enable a same-model provider with thinking disabled. Set them before
+generating the ACP profile and starting the adapter. All default to off in
+the adapter and on in the local Magpie runner. Set a switch to `0` for a
+control run. Bare `deepseek-*` models keep the upstream provider defaults.
+
+- `DSH_DEEPSEEK_QUICK_DRAFT=1` applies to direct personal drafts.
+- `DSH_DEEPSEEK_QUICK_BRIEF=1` applies to explicit brief status requests with
+  a complete public thread and at most six relevant messages. A referenced
+  message must be included in the evidence.
+- `DSH_DEEPSEEK_QUICK_REPORT=1` applies to straightforward public project
+  weeklies with a complete preview of up to 4,000 characters. Date filters,
+  analysis, quotes and custom policies retain the regular route.
+
+The selection applies only to the configured model at its default effort
+in a direct turn. The previous selection is restored after the turn. For
+an eligible brief or report, a completed text-only turn without any tool
+calls or send attempts gets one reminder to use the actual delivery tool.
+
+An authenticated CCE project-state request can opt into background ACP
+startup by sending `x-colink-project-assistant-warmup: 1`. It requires a
+bound project, matching installation, scope, session and configured AA
+instance. Startup shares work with the first message, without a model call.
+The page does not wait for ACP. Failed background attempts have a 30 s
+cooldown. A user message can retry immediately. CCE also sends the hint
+when online project provisioning establishes a new binding, repairs a
+missing session or finishes a takeover. Existing bindings and background
+backfills do not trigger extra starts.
 
 Workers can prefetch current public evidence with their registered MCP
 tools and this turn's credentials. A topic lookup reads up to 20 replies
@@ -377,6 +404,102 @@ Each line reports one scenario's decisions, calls and visible output. A failed
 check sets a nonzero exit status. Read the responses as well. The checks
 cover routing, tool usage, selected content and length constraints, not every
 factual claim, real permissions, multi-turn DSH behavior or delivery latency.
+
+## Local DSH integration
+
+The opt-in integration runner uses the adapter's ACP profile, a real DSH child,
+the AgentArts HTTP listener and an installation-scoped workspace. It requires
+the companion Inbox-Outbox checkout with `scripts/colink-lab.ts`, a supported
+Node version (24.22.3 was tested), npm, pnpm and a running local Magpie.
+Use a dedicated directory **outside both checkouts**. Automated runs use
+`home/profiles/acp` and interactive runs use `chat-home/profiles/acp` under it.
+Run at most one process per profile.
+
+Example in PowerShell 7 with sibling checkouts and dependencies installed:
+
+```pwsh
+# Start in the deepseek-harness-adapter directory.
+pnpm build
+$env:DSH_LAB_ROOT = Join-Path $env:TEMP 'linky-dsh-lab'
+New-Item -ItemType Directory -Path $env:DSH_LAB_ROOT -Force | Out-Null
+# Only for a new lab. Do not overwrite an existing package.json.
+[IO.File]::Copy((Resolve-Path ./profile/dsh-cli.package.json).Path, "$env:DSH_LAB_ROOT/package.json", $false)
+npm install --prefix $env:DSH_LAB_ROOT --no-audit --no-fund --save-exact --prefer-dedupe '@deepseek-ai/dsh@0.2.2-rc.3' 'zod@4.6.6'
+$entry = (Resolve-Path './plugins/dsh-project-assistant/scripts/dsh-local.mjs').Path
+Set-Location ../../Inbox-Outbox
+node --import tsx --test scripts/colink-lab.test.ts
+node --import tsx $entry --smoke
+node --import tsx $entry --stability
+node --import tsx $entry --stability --warm
+node --import tsx $entry --weekly --bound
+node --import tsx $entry --weekly --race
+node --import tsx $entry --weekly-first
+node --import tsx $entry --weekly-alt
+node --import tsx $entry --weekly-progress
+node --import tsx $entry --weekly-wide
+node --import tsx $entry
+node --import tsx $entry --chat
+```
+
+- DSH 0.2.2-rc.3 plugins pin Zod 4.6.6. Installing that version in the same
+  root lets npm share one copy across those plugins and the compatible SDKs.
+  To compare installations, set `DSH_LAB_CLI_ROOT` to another npm prefix.
+  The runner keeps the same profile and records the selected CLI directory.
+  The local lab opts out of DSH session telemetry and defaults
+  `DSH_ACP_SKIP_UNUSED_OTEL` to `1`. Set it to `0` to measure the original imports.
+- The first turn includes a duplicate HTTP delivery. The full run also tests
+  follow-ups, topic changes, mixed batches, proactive cards, public project
+  discovery, missing information, attachments, restart and private history.
+  Inspect the JSON for tool targets, destinations, card recipients, receipts
+  and failed checks. A failed check sets a nonzero exit code. These are sample
+  assertions on known fixtures. Review the actual answers for factual accuracy.
+- `--stability` runs ten checks covering follow-ups, non-intervention, internal
+  and external wording, an unapproved action and an explicitly authorized one.
+  `--warm` simulates a project page read, verifies zero model calls during
+  warmup and reports the page and ACP readiness times separately. Only the
+  benchmark waits until ACP is ready.
+- `--weekly` asks a short question, then requests two project reports before
+  and after a correction. `--weekly-first` starts directly with a report.
+  `--weekly-wide` compares two snapshots across five channels and nine
+  work items, including corrections, unanswered questions and bot noise.
+  For isolated replay only, `DSH_LAB_MINIMAL=1` skips plugin management,
+  web access and unused external AgentArts integrations. Leave it unset
+  to measure the full configuration.
+  `--weekly-alt` checks a different project where a resolution is only a
+  question, then confirmed while an unrelated scheduled migration is put on hold.
+  `--weekly-progress` compares partial progress, a finished run with failed
+  cases and a later verified full pass across two separate topics.
+  With no startup option, automated runs start cold. `--bound` exercises the
+  local binding hook and waits for ACP. `--race` starts a question immediately
+  after the binding hook. Neither requires opening the project page. Chat mode
+  accepts input while ACP starts. `timing.ready` samples ACP readiness relative
+  to the question, with zero indicating an already initialized runtime.
+- Automated runs use an ephemeral loopback streaming proxy to time Magpie
+  calls. It records the role, start offset, request bytes, status, first
+  response byte, first tool delta, completion-token count when supplied,
+  thinking setting and duration in milliseconds. It does not log model
+  payloads. The first byte is not necessarily the first output token.
+  `timing.visible` measures first delivery to the local platform or card
+  store, sampled every 50 ms while busy. `elapsed` includes the final
+  report, idle detection and state lookup. Separate cold start and restart
+  when comparing warm turns. The lab drives the queue workers explicitly
+  and does not measure production polling waits.
+- Interactive mode starts as 小林 in the mobile release thread. Prefix an input
+  with `@Linky` to address the assistant. Send plain text for ambient messages.
+  Switch with `/mobile`, `/web`, `/qa` or `/private`. Use `/restart` to
+  recreate the host against the same state and `/exit` to close it.
+- The Inbox worker builds the batch, then the script forwards it with the real
+  HttpAaGateway. The state endpoint verifies decisions. The real CoLink SDK
+  reads a loopback fixture through MCP. The Outbox worker delivers to an
+  in-memory platform. No real channel, database, OAuth or cloud deployment
+  is used. Global shell and file tools are unavailable.
+- Input, tool outputs and history go to the same Magpie model as above. Use
+  synthetic data only. Each invocation creates a fresh `run-*` directory with
+  local state and results, including session archives. The HTTP listeners
+  and DSH child stop when the script exits normally.
+- In DSH 0.2.2-rc.3 the optional projection cache may warn about path-unsafe
+  keys for existing colon-separated session IDs. The durable session events
+  and ticket ledger are separate. The restart case checks actual recovery.
 
 ## Tests
 

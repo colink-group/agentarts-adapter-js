@@ -70,8 +70,13 @@ RUN npm config set registry "${NPM_REGISTRY}" \
 # DSH CLI。Node 24/26 镜像自带的 npm 默认不执行依赖的 install scripts；这 4 个
 # 包里包含 node-pty 的 spawn-helper 权限、koffi 的原生绑定和 protobufjs
 # 的生成步骤，跳过会让内置工具在运行时缺能力。
-RUN npm install -g "@deepseek-ai/dsh@${DSH_VERSION}" \
-    --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs
+# DSH 0.2.2-rc.3 的插件精确依赖 zod 4.6.6。把它装在 CLI 的共同依赖根，
+# 避免 npm 先为 SDK 选择其他版本，再为每个插件各装一份。其他版本由 npm 解析。
+COPY deepseek-harness-adapter/profile/dsh-cli.package.json /opt/dsh-cli/package.json
+RUN cd /opt/dsh-cli \
+ && if [ "$DSH_VERSION" = "0.2.2-rc.3" ]; then set -- zod@4.6.6; else set --; fi \
+ && npm install --save-exact --prefer-dedupe "@deepseek-ai/dsh@${DSH_VERSION}" "$@" \
+ && ln -s /opt/dsh-cli/node_modules/.bin/dsh /usr/local/bin/dsh
 
 # 复制构建产物（保留相对层级，patch.ts 依赖 ../../profile、../../plugins）
 COPY --from=build /src/deepseek-harness-adapter/package.json ./

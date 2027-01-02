@@ -89,6 +89,15 @@ Key variables: `DSH_ACP_COMMAND`, `DSH_ACP_ARGS`, `DSH_AGENT_CWD`,
 `DSH_ACP_MCP_STARTUP_TIMEOUT_MS`, `DSH_ACP_CHILD_STDERR`, `AGENT_SERVER_PORT`
 (`AGENT_SERVER_PORT`/`AGENT_SERVER_HOST` 兼容旧名 `PORT`/`AGENTARTS_BIND_IP`/`HOST`，旧名下个版本移除).
 
+### Optional startup optimization
+
+With `DSH_ACP_SKIP_UNUSED_OTEL=1`, the default ACP command skips the DSH
+OpenTelemetry modules **only** when the effective child environment has a
+nonempty `DSH_TELEMETRY_DISABLED`. An explicit `DSH_ACP_CHILD_ENV` override
+takes precedence. Custom `DSH_ACP_ARGS` are left as supplied. The optimization
+defaults to off. Keep it off for profiles where other plugins need DSH's
+`otel` service. The separate AgentArts instrumentation plugin stays mounted.
+
 ### Skills and session store mounts
 
 `skills-dir.patch.yml` and `sessions-dir.patch.yml` are mounted with `--patch`

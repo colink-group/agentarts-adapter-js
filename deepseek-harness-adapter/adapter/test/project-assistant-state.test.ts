@@ -1,8 +1,14 @@
+import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
-import { afterEach, describe, expect, it } from 'vitest'
+import { loadConfig } from '@agentarts/harness-dsh-runtime'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { HostedDshConfig } from '../src/acp-config.js'
+import { DshRunner } from '../src/dsh.js'
+import { prepareHostedHarness } from '../src/hosted.js'
 import { readProjectAssistantState } from '../src/project-assistant-state.js'
 
 const scopeId = '11111111-1111-4111-8111-111111111111'
@@ -135,6 +141,25 @@ async function fixture() {
 }
 
 describe('project assistant state projection', () => {
+    it('recognizes Windows channel Router and Worker paths without creating a project Router', async () => {
+        root = await mkdtemp(join(tmpdir(), 'agentarts-project-state-windows-'))
+        const routerId = `project-assistant:router:${installationId}:channel-router:${channelId}`
+        const workerId = `project-assistant:worker:${installationId}:worker:${firstTicket}`
+        await writeSession(routers[0]!, 'router', routerId, 'C:\\lab\\workspace\\project-assistant\\router', [
+            userMessage(firstSource, 'bat_11111111-1111-4111-8111-111111111111'),
+            call('route', 'router_decide', { kind: 'ignore', sourceEventId: firstSource }, 1),
+            result('route', { ok: true, decision: 'ignore' }, 1),
+        ])
+        await writeSession(workers[0]!, 'worker', workerId, 'C:/lab/workspace\\project-assistant\\worker\\', [
+            userMessage(secondSource, 'bat_22222222-2222-4222-8222-222222222222'),
+        ])
+        const state = await readProjectAssistantState(root, scopeId)
+        expect(state.sessions).toHaveLength(2)
+        expect(state.sessions).toContainEqual(expect.objectContaining({ id: routerId, kind: 'router', route: 'channel' }))
+        expect(state.sessions).toContainEqual(expect.objectContaining({ id: workerId, kind: 'worker', ticketId: firstTicket }))
+        expect(state.decisions[0]?.route).toBe('channel')
+    })
+
     it('reads tickets, decisions, reports and direct replies from the scope session store', async () => {
         await fixture()
         const state = await readProjectAssistantState(root!, scopeId)
@@ -384,5 +409,152 @@ describe('project assistant state projection', () => {
         const state = await readProjectAssistantState(root, scopeId)
         expect(state.sessions).toHaveLength(1)
         expect(state.sessions[0]).toMatchObject({ id: 'platform-root-session', kind: 'router', route: 'project' })
+    })
+})
+
+describe('project assistant page warmup', () => {
+    const token = 'the-transport-token-is-not-the-callback-key'
+    const hint = 'x-colink-project-assistant-warmup'
+    const config = { aaInstanceId: 'aa-1', aaApiKey: 'callback-key', appServiceUrl: 'https://cce.example' }
+    let hosted: ReturnType<typeof prepareHostedHarness> | undefined
+
+    afterEach(async () => {
+        try { await hosted?.stop() } finally {
+            hosted = undefined
+            vi.unstubAllEnvs()
+            vi.restoreAllMocks()
+        }
+    })
+
+    async function setup(prepareCredentials?: HostedDshConfig['prepareCredentials']) {
+        root = await mkdtemp(join(tmpdir(), 'project-warm-'))
+        vi.stubEnv('DSH_DATA_LAYOUT', 'installs')
+        vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'bearer_token')
+        vi.stubEnv('AGENTARTS_PROTOCOL_TOKEN', token)
+        vi.stubEnv('AGENTARTS_EVENT_STORAGE_DIR', join(root, 'events'))
+        const runner = new DshRunner({
+            ...loadConfig({ AGENTRUN_DIR: root, DSH_AGENT_CWD: root }), prepareCredentials,
+        })
+        const warm = vi.spyOn(runner, 'warmProjectAssistant')
+        const ready = vi.spyOn(runner.runtime, 'ready', 'get').mockReturnValue(false)
+        const start = vi.spyOn(runner.runtime, 'start').mockImplementation(async () => { ready.mockReturnValue(true) })
+        const run = vi.spyOn(runner.runtime, 'runTurn').mockResolvedValue({
+            events: (async function* () {})(), cancel() {}, answerPermission: () => false,
+            result: Promise.resolve({ ok: true, output: '', thought: '', stopReason: 'end_turn',
+                sessionId: 'one', acpSessionId: 'acp', cwd: root, error: null }),
+        })
+        hosted = prepareHostedHarness(runner, { host: '127.0.0.1', port: 0, maxConcurrency: 1 })
+        const server = hosted.listen()
+        await once(server, 'listening')
+        const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port
+        const request = (overrides: Record<string, string> = {}, path = '/project-assistant/state') =>
+            fetch(base + path, { headers: Object.fromEntries(Object.entries({
+                authorization: 'Bearer ' + token, 'x-hw-agentarts-session-id': 'project-page',
+                'x-colink-app-scope-kind': 'project', 'x-colink-app-scope': scopeId,
+                'x-colink-app-installation': installationId, 'x-aa-instance-id': config.aaInstanceId,
+                [hint]: '1', ...overrides,
+            }).filter(([, value]) => value)), signal: AbortSignal.timeout(5000) })
+        const dir = join(root, 'installs', scopeId, 'workspace', '.aa-v2')
+        await mkdir(dir, { recursive: true })
+        const configure = (value: unknown = config) => writeFile(join(dir, 'config.json'), JSON.stringify(value))
+        return { runner, start, warm, ready, run, request, configure }
+    }
+
+    it('keeps state reads and health non-blocking, shares startup with the first turn, and never prompts on warmup', async () => {
+        const prepare = vi.fn(async () => ({ acpEnv: {}, deployedMcpServers: [] }))
+        const { runner, start, warm, ready, run, request, configure } = await setup(prepare)
+        await configure()
+        let release!: () => void
+        const pending = new Promise<void>(resolve => { release = resolve })
+        start.mockImplementationOnce(async () => { await pending; ready.mockReturnValue(true) })
+        const headers = { 'x-hw-agentgateway-workload-access-token': 'request-token' }
+        try {
+            const state = await (await request(headers)).json()
+            expect(state).toMatchObject({ ok: true, scopeId, sessions: [] })
+            await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+            expect(prepare).toHaveBeenCalledWith('request-token', expect.any(AbortSignal))
+            expect(runner.runtime.config.workspaceCwd).toBe(join(root!, 'installs', scopeId, 'workspace'))
+            expect(await (await request({}, '/ping')).json()).toMatchObject({ status: 'Healthy' })
+            expect((await request(headers)).status).toBe(200)
+            await vi.waitFor(() => expect(warm).toHaveBeenCalledTimes(2))
+            expect(run).not.toHaveBeenCalled()
+            const firstTurn = runner.runTurn({ sessionId: 'one', prompt: 'hello' })
+            release()
+            await firstTurn
+            expect(run).toHaveBeenCalledTimes(1)
+            expect(start).toHaveBeenCalledTimes(1)
+            expect(prepare).toHaveBeenCalledTimes(1)
+        } finally { release() }
+    })
+
+    it('skips probes, plain reads, mismatched scopes, unverified requests and unconfigured projects', async () => {
+        const { warm, request, configure, runner } = await setup()
+        expect((await request({}, '/ping')).status).toBe(200)
+        expect(runner.boundScope).toBeUndefined()
+        expect((await request()).status).toBe(200)
+        expect((await request({ 'x-colink-app-scope': channelId })).status).toBe(409)
+        expect((await request({ 'x-colink-app-installation': channelId })).status).toBe(409)
+        expect((await request({ 'x-colink-app-scope-kind': 'personal' })).status).toBe(409)
+        await configure({ ...config, enabled: false })
+        expect((await request()).status).toBe(200)
+        expect((await request({ [hint]: '0' })).status).toBe(200)
+        await configure({ ...config, aaApiKey: '' })
+        expect((await request()).status).toBe(200)
+        expect((await request({ [hint]: '0' })).status).toBe(200)
+        await configure()
+        const invalidHeaders: Record<string, string>[] = [
+            { [hint]: '' }, { [hint]: '0' }, { authorization: 'Bearer callback-key' },
+            { 'x-aa-instance-id': 'wrong-instance' }, { 'x-hw-agentarts-session-id': '' },
+            { 'x-colink-app-installation': '' }, { 'x-colink-app-scope': '', 'x-colink-app-scope-kind': '' },
+        ]
+        for (const override of invalidHeaders) expect((await request(override)).status).toBe(200)
+        expect(warm).not.toHaveBeenCalled()
+        vi.stubEnv('AGENTARTS_PROTOCOL_AUTH_MODE', 'trusted_gateway')
+        expect((await request({ authorization: '' })).status).toBe(200)
+        await vi.waitFor(() => expect(warm).toHaveBeenCalledTimes(1))
+        await warm.mock.results[0]!.value
+        expect(runner.runtime.ready).toBe(true)
+    })
+
+    it('retries failed page credentials with the concurrent foreground request’s token', async () => {
+        let release!: () => void
+        const pending = new Promise<void>(resolve => { release = resolve })
+        const prepare = vi.fn(async (token: string) => {
+            if (token === 'page-token') {
+                await pending
+                throw new Error('expired page token')
+            }
+            return { acpEnv: {}, deployedMcpServers: [] }
+        })
+        const { runner, start, run, request, configure } = await setup(prepare)
+        await configure()
+        const header = 'x-hw-agentgateway-workload-access-token'
+        expect((await request({ [header]: 'page-token' })).status).toBe(200)
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1))
+        expect(start).not.toHaveBeenCalled()
+        const firstTurn = hosted!.app.runWithRequestContext({ headers: { [header]: 'turn-token' } },
+            () => runner.runTurn({ sessionId: 'one', prompt: 'hello' }))
+        release()
+        await firstTurn
+        expect(prepare.mock.calls.map(([value]) => value)).toEqual(['page-token', 'turn-token'])
+        expect(start).toHaveBeenCalledTimes(1)
+        expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps a failed speculative start healthy and retries on the next real turn', async () => {
+        const { runner, start, run, warm, request, configure } = await setup()
+        await configure()
+        start.mockRejectedValueOnce(new Error('test failure'))
+        expect((await request()).status).toBe(200)
+        await vi.waitFor(() => expect(warm).toHaveBeenCalledTimes(1))
+        await warm.mock.results[0]!.value
+        expect(runner.runtime.ready).toBe(false)
+        expect(await (await request({}, '/ping')).json()).toMatchObject({ status: 'Healthy' })
+        await runner.warmProjectAssistant()
+        expect(start).toHaveBeenCalledTimes(1)
+        await runner.runTurn({ sessionId: 'one', prompt: 'hello' })
+        expect(start).toHaveBeenCalledTimes(2)
+        expect(run).toHaveBeenCalledTimes(1)
+        expect(runner.ready).toBe(true)
     })
 })

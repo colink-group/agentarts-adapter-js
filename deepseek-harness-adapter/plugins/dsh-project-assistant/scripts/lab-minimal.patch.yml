@@ -1,0 +1,25 @@
+# Only for the isolated lab with no cloud resources or external skills.
+- id: tool-plugin-manager
+  disabled: true
+- id: plugin-manager
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: web-search-deepseek
+  disabled: true
+- id: web-deepseek-api
+  disabled: true
+- id: web-fetch-http
+  disabled: true
+- id: dsh-agentarts-browser
+  disabled: true
+- id: dsh-agentarts-code-interpreter
+  disabled: true
+- id: dsh-agentarts-knowledge-base
+  disabled: true
+- id: dsh-agentarts-memory
+  disabled: true
+- id: dsh-agentarts-skill
+  disabled: true

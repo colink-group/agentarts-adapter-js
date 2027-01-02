@@ -27,6 +27,16 @@ export function modelProviderRows(model: ModelSettings): UnknownRecord[] {
   // profile sends its thinking field; declaring off makes it the session default.
   const deepSeekThinkingOff =
     model.protocol === 'openai-completions' && /^deepseek-/i.test(model.name);
+  const endpoint = {
+    apiKeyEnv: MODEL_API_KEY_ENV,
+    api: model.protocol,
+    ...(model.baseUrl === undefined ? {} : { baseURL: model.baseUrl }),
+  };
+  const entry = {
+    id: model.name,
+    name: model.name,
+    ...(model.inputModalities ? { input: model.inputModalities } : {}),
+  };
   return [
     {
       id: 'llm-pi-ai',
@@ -34,22 +44,26 @@ export function modelProviderRows(model: ModelSettings): UnknownRecord[] {
       config: {
         providers: {
           [model.provider]: {
-            apiKeyEnv: MODEL_API_KEY_ENV,
-            api: model.protocol,
-            ...(model.baseUrl === undefined ? {} : { baseURL: model.baseUrl }),
+            ...endpoint,
             ...(deepSeekThinkingOff ? { reasoning: 'off' } : {}),
             models: [{
-              id: model.name,
-              name: model.name,
-              ...(model.inputModalities ? { input: model.inputModalities } : {}),
-              ...(deepSeekThinkingOff
-                ? {
-                    compat: { thinkingFormat: 'deepseek' },
-                    reasoningEfforts: { off: null, high: 'high', max: 'max' },
-                  }
-                : {}),
+              ...entry,
+              ...(deepSeekThinkingOff ? {
+                compat: { thinkingFormat: 'deepseek' },
+                reasoningEfforts: { off: null, high: 'high', max: 'max' },
+              } : {}),
             }],
           },
+          // Same model and credentials. Keep the default route untouched for
+          // analysis, reporting and any explicit user model selection.
+          ...(model.quickDraft || model.quickReport || model.quickBrief ? {
+            'agentarts-quick': {
+              ...endpoint,
+              reasoning: 'off',
+              compat: { thinkingFormat: 'deepseek' },
+              models: [{ ...entry, reasoningEfforts: { off: null, high: 'high' } }],
+            },
+          } : {}),
         },
       },
     },

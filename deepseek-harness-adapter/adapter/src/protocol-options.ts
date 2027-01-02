@@ -15,7 +15,7 @@ export function readProtocolAuthMode(env: NodeJS.ProcessEnv,
     throw new Error(`${key} must be bearer_token or trusted_gateway`)
 }
 
-function createProtocolAuthenticator(env: NodeJS.ProcessEnv, mode: ProtocolAuthMode): ProtocolAuthenticator {
+export function createProtocolAuthenticator(env: NodeJS.ProcessEnv, mode: ProtocolAuthMode): ProtocolAuthenticator {
     // The deployment must restrict these routes to requests authenticated by the gateway.
     if (mode === 'trusted_gateway') return () => deploymentPrincipal
     const token = env.AGENTARTS_PROTOCOL_TOKEN

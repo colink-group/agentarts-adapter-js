@@ -305,6 +305,43 @@ test('reports a missing agents service as a normal turn failure', async () => {
   assert.match(result.error, /agents/)
 })
 
+test('personal draft model is scoped to the admitted turn and restores normal replies even on failure', async t => {
+  const prior = process.env.DSH_QUICK_DRAFT_MODEL
+  process.env.DSH_QUICK_DRAFT_MODEL = 'my-model'
+  t.after(() => {
+    if (prior === undefined) delete process.env.DSH_QUICK_DRAFT_MODEL
+    else process.env.DSH_QUICK_DRAFT_MODEL = prior
+  })
+  const { agents, sessions } = fixture(t)
+  const request = { role: 'worker', sessionKey: 'worker:one', prompt: 'draft', installationId: 'inst' }
+  const normal = { provider: 'agentarts-model', model: 'my-model' }
+  const quick = { ...normal, provider: 'agentarts-quick' }
+  const created = await sessions.start(request)
+  await created.done
+  const agent = agents.get(created.sessionId)
+  let model = normal
+  const seen = []
+  agent.model = { current: () => model, select: value => { model = value } }
+  agent.followup = () => { seen.push(model) }
+  const draft = { ...request, context: { personalDraft: true } }
+  await (await sessions.start(draft)).done
+  assert.deepEqual(model, normal)
+  await (await sessions.start(request)).done
+  model = quick
+  await sessions.dispatch(request)
+  assert.deepEqual(model, normal)
+  model = { ...normal, reasoningEffort: 'high' }
+  await (await sessions.start(draft)).done
+  assert.deepEqual(seen, [quick, normal, normal, model])
+  model = { ...normal, model: 'user-picked' }
+  await (await sessions.start(draft)).done
+  assert.deepEqual(seen.at(-1), model)
+  model = normal
+  agent.followup = () => { throw new Error('busy') }
+  assert.equal((await sessions.start(draft)).ok, false)
+  assert.deepEqual(model, normal)
+})
+
 test('remind a text-only report once but never retry tools, interrupted turns or ambiguous sends', async t => {
   for (const mode of ['plain', 'tool', 'aborted', 'attempted', 'delivered', 'standard']) {
     const { agents, sessions } = fixture(t)
@@ -325,6 +362,39 @@ test('remind a text-only report once but never retry tools, interrupted turns or
     await (await sessions.start({ ...request, context })).done
     assert.equal(agent.messages.length, mode === 'plain' ? 3 : 2, mode)
     if (mode === 'plain') assert.match(agent.messages.at(-1).content[0].text, /reply.*evt/)
+  }
+})
+
+test('only current evidence enables a fast report or brief and a regular turn keeps its own effort', async t => {
+  for (const key of ['DSH_QUICK_REPORT_MODEL', 'DSH_QUICK_BRIEF_MODEL']) {
+    const previous = process.env[key]
+    process.env[key] = 'chosen'
+    t.after(() => {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    })
+  }
+  const { agents, sessions } = fixture(t)
+  const request = { role: 'worker', sessionKey: 'worker:report', prompt: 'report', installationId: 'inst' }
+  const created = await sessions.start(request)
+  await created.done
+  const agent = agents.get(created.sessionId)
+  let selected = { provider: 'agentarts-model', model: 'chosen' }
+  agent.model = { current: () => selected, select: value => { selected = value } }
+  const seen = []
+  agent.followup = () => { seen.push(selected.provider) }
+  for (const key of ['quickReportSource', 'quickBriefSource']) {
+    const context = { sourceEventId: 'q', [key]: 'q' }
+    const normal = { provider: 'agentarts-model', model: 'chosen' }
+    selected = normal
+    await (await sessions.start({ ...request, context })).done
+    assert.deepEqual(selected, normal)
+    await (await sessions.start({ ...request, context: { ...context, sourceEventId: 'different' } })).done
+    await (await sessions.start({ ...request, context: { sourceEventId: 'q' } })).done
+    selected = { ...normal, reasoningEffort: 'high' }
+    await (await sessions.start({ ...request, context })).done
+    assert.equal(selected.reasoningEffort, 'high')
+    assert.deepEqual(seen.splice(0), ['agentarts-quick', 'agentarts-model', 'agentarts-model', 'agentarts-model'])
   }
 })
 

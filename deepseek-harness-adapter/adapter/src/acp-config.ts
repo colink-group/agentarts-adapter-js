@@ -64,6 +64,11 @@ export async function loadHostedDshConfig(
 
     const config = loadAdapterConfig({ env })
 
+    // This alias only exists if the generated model profile contains it.
+    // A raw child environment override must not opt in a different model.
+    delete childEnvOverrides.DSH_QUICK_DRAFT_MODEL
+    delete childEnvOverrides.DSH_QUICK_REPORT_MODEL
+    delete childEnvOverrides.DSH_QUICK_BRIEF_MODEL
     const runtimeConfig = buildRuntimeConfig(config, env, childEnvOverrides)
     if (!needsDeploymentCredentials(config)) return runtimeConfig
     const timeoutMs = env[ADAPTER_ENV.dshTimeoutMs] ? config.dsh.timeoutMs : 10_000

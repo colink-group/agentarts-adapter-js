@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "allowScripts": {
+    "@deepseek-ai/dsh-subprocess-local": true,
+    "koffi": true,
+    "node-pty": true,
+    "protobufjs": true
+  }
+}

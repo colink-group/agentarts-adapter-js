@@ -39,6 +39,10 @@ export interface ModelSettings {
   readonly baseUrl?: string;
   /** Wire protocol resolved from MODEL_PROVIDER. */
   readonly protocol: ModelProtocol;
+  /** Opt-in for personal drafts on a DeepSeek-compatible Chat Completions route. */
+  readonly quickDraft?: true;
+  readonly quickReport?: true;
+  readonly quickBrief?: true;
   readonly inputModalities?: readonly ('text' | 'image')[];
   /** Inline API key (demo only); production resolves it from credentialProviderName. */
   readonly apiKey?: string;

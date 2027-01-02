@@ -4,7 +4,8 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { configDiagnostics, loadAdapterConfig } from '../src/config.js';
+import { buildChildEnv, configDiagnostics, loadAdapterConfig } from '../src/config.js';
+import { modelProviderRows } from '../src/patch.js';
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -18,6 +19,42 @@ function tempDir(): string {
 }
 
 describe('loadAdapterConfig', () => {
+  it('only opts in explicit DeepSeek Chat Completions profiles to a same-model draft route', () => {
+    function read(name: string, flag?: string, protocol = 'openai') {
+      const config = loadAdapterConfig({ env: {
+        MODEL_PROVIDER: protocol, DSH_DEEPSEEK_QUICK_DRAFT: flag,
+        agent_metadata: JSON.stringify({ model_config: { name, base_url: 'http://127.0.0.1:3425/v1' } }),
+      } });
+      const row = modelProviderRows(config.model)[0] as { config: { providers: Record<string, unknown> } };
+      return { providers: row.config.providers, enabled: buildChildEnv(config, {}).DSH_QUICK_DRAFT_MODEL };
+    }
+    const id = 'local/deepseek-v4.1-flash';
+    const baseline = read(id);
+    for (const item of [baseline, read(id, '0'), read(id, '1', 'anthropic'), read('other', '1')]) {
+      expect(Object.keys(item.providers)).toEqual(['agentarts-model']);
+      expect(item.enabled).toBeUndefined();
+    }
+    const quick = read(id, '1');
+    expect(quick.enabled).toBe(id);
+    expect(quick.providers['agentarts-model']).toEqual(baseline.providers['agentarts-model']);
+    expect(quick.providers['agentarts-quick']).toMatchObject({
+      baseURL: 'http://127.0.0.1:3425/v1', reasoning: 'off', compat: { thinkingFormat: 'deepseek' },
+      models: [{ id, reasoningEfforts: { off: null } }],
+    });
+  });
+
+  it('gates short reports separately for gateway-prefixed DeepSeek models', () => {
+    for (const name of ['a/b/deepseek-v4.1-flash', 'deepseek-flash', 'other/not-deepseek-flash']) {
+      const config = loadAdapterConfig({ env: {
+        MODEL_PROVIDER: 'openai', DSH_DEEPSEEK_QUICK_REPORT: '1',
+        agent_metadata: JSON.stringify({ model_config: { name } }),
+      } })
+      const child = buildChildEnv(config, {})
+      expect(child.DSH_QUICK_REPORT_MODEL).toBe(name.startsWith('a/b/') ? name : undefined)
+      expect(child.DSH_QUICK_DRAFT_MODEL).toBeUndefined()
+    }
+  })
+
   it('merges file < AGENT_METADATA < direct env < argv and maps MCP auth', () => {
     const cwd = tempDir();
     const file = join(cwd, 'metadata.yaml');

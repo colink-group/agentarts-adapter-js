@@ -61,6 +61,8 @@ export class DshRunner implements HarnessRunner {
     private scopeBinding?: BoundScope
     private layoutStarted = false
     private dshAttempted = false
+    private projectWarmup?: Promise<void>
+    private retryWarmupAfter = 0
 
     constructor({ prepareCredentials, preparePlaygroundDefaults, memoryUserIsolationEnabled = false,
         memoryActorIdLocked = false, ...config }: HostedDshConfig,
@@ -145,23 +147,42 @@ export class DshRunner implements HarnessRunner {
         this.runtime.config.acpEnv.DSH_AGENT_CWD = this.runtime.config.workspaceCwd
     }
 
-    private async startDsh(): Promise<void> {
-        this.dshAttempted = true
-        await this.runtime.start()
+    /** Prepare only ACP for an authenticated, configured project. No session or prompt. */
+    async warmProjectAssistant(): Promise<void> {
+        if (this.projectWarmup) return this.projectWarmup
+        if (!this.layoutStarted || this.scopeBinding?.scopeKind !== 'project' || this.shutdown.signal.aborted ||
+            this.runtime.ready || this.dshAttempted || this.credentialSetup || Date.now() < this.retryWarmupAfter) return
+
+        this.projectWarmup = this.ensureCredentials(undefined, true)
+            .then(() => this.ensureScopeReady(true))
+            .catch(() => {
+                // A later foreground turn retries immediately with its own request context.
+                this.retryWarmupAfter = Date.now() + 30_000
+                if (!this.shutdown.signal.aborted) console.warn('[project-assistant-state] ACP warmup failed')
+            })
+            .finally(() => { this.projectWarmup = undefined })
+        return this.projectWarmup
     }
 
-    private async ensureScopeReady(): Promise<void> {
+    private async startDsh(warming = false): Promise<void> {
+        // Speculative startup must not change health or cause /ping to retry a failed warmup.
+        if (!warming) this.dshAttempted = true
+        if (!this.runtime.ready) await this.runtime.start()
+    }
+
+    private async ensureScopeReady(warming = false): Promise<void> {
         if (this.scopeLayout === undefined) return
         if (this.scopeRoot === undefined) {
             throw new RuntimeError('the sandbox scope is not bound', { code: 'scope_not_bound', statusCode: 503 })
         }
+        if (!warming && this.projectWarmup) await this.projectWarmup
         // SFS can be mounted late and hide boot-time directories. Re-assert the
         // bound root before each turn instead of trusting its boot-time state.
         await mkdir(this.scopeRoot, { recursive: true, mode: 0o700 })
         await mkdir(join(this.scopeRoot, 'sessions'), { recursive: true, mode: 0o700 })
         await mkdir(join(this.scopeRoot, 'workspace'), { recursive: true, mode: 0o700 })
         this.applyScopeRoot()
-        if (this.prepareCredentials === undefined && !this.runtime.ready) await this.startDsh()
+        if (this.prepareCredentials === undefined) await this.startDsh(warming)
     }
 
     dispose() {
@@ -287,8 +308,13 @@ export class DshRunner implements HarnessRunner {
         })
     }
 
-    private async ensureCredentials(signal?: AbortSignal): Promise<void> {
+    private async ensureCredentials(signal?: AbortSignal, warming = false): Promise<void> {
         if (!this.prepareCredentials) return
+        if (!warming && this.projectWarmup) {
+            if (signal) await waitForCredentialSetup(this.projectWarmup, signal)
+            else await this.projectWarmup
+            if (!this.prepareCredentials) return
+        }
         this.shutdown.signal.throwIfAborted()
         const cancelled = () => new RuntimeError('round cancelled before prompt', { code: 'cancelled', statusCode: 499 })
         if (signal?.aborted) throw cancelled()
