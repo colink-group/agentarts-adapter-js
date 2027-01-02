@@ -11,6 +11,8 @@ import {
     type RuntimeProtocol,
 } from '@huaweicloud/agentarts-sdk/sdk/runtime'
 import type { DshRunner } from './dsh.js'
+import { createProtocolAuthenticator, readProtocolAuthMode } from './protocol-options.js'
+import { readInstallationHeader, readScopeHeader, readSessionId } from './scope-layout.js'
 
 /** Read-only projection endpoint for the DSH project-assistant bundle. */
 export const PROJECT_ASSISTANT_STATE_PATH = '/project-assistant/state'
@@ -280,8 +282,10 @@ function lineTime(line: RecordValue): unknown {
 }
 
 function classifySession(cwd: string): SessionKind | null {
-    if (/\/project-assistant\/worker(?:\/|$)/.test(cwd)) return 'worker'
-    if (/\/project-assistant\/router(?:\/|$)/.test(cwd)) return 'router'
+    // Session headers retain the path separators of the host that created them.
+    const normalized = cwd.replaceAll('\\', '/')
+    if (/\/project-assistant\/worker(?:\/|$)/.test(normalized)) return 'worker'
+    if (/\/project-assistant\/router(?:\/|$)/.test(normalized)) return 'router'
     return null
 }
 
@@ -639,6 +643,29 @@ export async function readProjectAssistantState(
     }
 }
 
+/** The state projection remains readable independently of the optional startup hint. */
+async function warmConfiguredProject(request: ProtocolRequest, runner: DshRunner): Promise<void> {
+    const scope = runner.boundScope
+    const { headers } = request
+    const installation = readInstallationHeader(headers)
+    const project = readScopeHeader(headers)
+    const instance = headers['x-aa-instance-id']
+    if (scope?.scopeKind !== 'project' || runner.runtime.ready ||
+        installation.state !== 'present' || installation.installationId !== scope.installationId ||
+        project.state !== 'present' || project.scopeKind !== 'project' || project.scopeId !== scope.scopeId ||
+        !readSessionId(headers) || typeof instance !== 'string' || !instance.trim()) return
+
+    const authenticate = createProtocolAuthenticator(process.env, readProtocolAuthMode(process.env))
+    if (!await authenticate(request)) return
+    const path = join(runner.runtime.config.workspaceCwd, '.aa-v2', 'config.json')
+    const config = recordOf(JSON.parse(await readFile(path, 'utf8')))
+    if (!config || config.enabled === false || textOf(config.aaInstanceId ?? config.aa_instance_id).trim() !== instance ||
+        !textOf(config.aaApiKey ?? config.aa_api_key).trim()) return
+    const url = new URL(textOf(config.appServiceUrl ?? config.app_service_url))
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return
+    await runner.warmProjectAssistant()
+}
+
 /** Mount the read-only project assistant state projection. */
 export function mountProjectAssistantState(app: AgentArtsRuntimeApp, runner: DshRunner): ProtocolRegistration {
     const protocol: RuntimeProtocol = {
@@ -652,6 +679,10 @@ export function mountProjectAssistantState(app: AgentArtsRuntimeApp, runner: Dsh
                 const state = await readProjectAssistantState(runner.dataRoot, scope.scopeId, {
                     workspaceRoot: runner.runtime.config.workspaceCwd,
                 })
+                if (request.headers['x-colink-project-assistant-warmup'] === '1') {
+                    // Keep the SDK's request context, but do not make the page wait on config or ACP.
+                    void warmConfiguredProject(request, runner).catch(() => {})
+                }
                 return new JsonResponse({ statusCode: 200, content: state })
             } catch (error) {
                 console.error('[project-assistant-state] projection failed', {

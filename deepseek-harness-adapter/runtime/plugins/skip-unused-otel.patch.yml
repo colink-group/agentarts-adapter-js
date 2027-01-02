@@ -1,0 +1,6 @@
+# Only mounted when the child already has DSH session telemetry disabled.
+# AgentArts instrumentation has its own provider and remains mounted.
+- id: session-telemetry-otel
+  disabled: true
+- id: otel
+  disabled: true

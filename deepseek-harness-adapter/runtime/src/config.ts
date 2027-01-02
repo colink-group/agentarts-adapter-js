@@ -19,6 +19,7 @@ export const OFFICE_PATCH = path.join(PLUGIN_DIR, 'office.patch.yml')
 export const LIVE_SCHEDULE_PATCH = path.join(PLUGIN_DIR, 'live-schedule.patch.yml')
 export const SESSIONS_PATCH = path.join(PLUGIN_DIR, 'sessions-dir.patch.yml')
 export const MCP_STARTUP_PATCH = path.join(PLUGIN_DIR, 'mcp-startup.patch.yml')
+export const SKIP_UNUSED_OTEL_PATCH = path.join(PLUGIN_DIR, 'skip-unused-otel.patch.yml')
 export const SSE_BRIDGE = path.join(PLUGIN_DIR, 'mcp-sse-bridge.mjs')
 
 function stringEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -129,6 +130,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig 
                   ...(performance.includes('persistence') ? [] : ['--patch', SESSIONS_PATCH]),
                   '--patch',
                   MCP_STARTUP_PATCH,
+                  // DSH disables session uploads but still imports its OTLP stack.
+                  // Respect the final child environment, including explicit overrides.
+                  ...(acpEnv.DSH_TELEMETRY_DISABLED && bool(env.DSH_ACP_SKIP_UNUSED_OTEL, false)
+                      ? ['--patch', SKIP_UNUSED_OTEL_PATCH] : []),
               ]
             : splitArgs(argsText)
 

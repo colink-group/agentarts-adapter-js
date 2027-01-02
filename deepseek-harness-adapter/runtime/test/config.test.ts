@@ -8,6 +8,7 @@ import {
     MCP_STARTUP_PATCH,
     OFFICE_PATCH,
     SESSIONS_PATCH,
+    SKIP_UNUSED_OTEL_PATCH,
     SKILLS_PATCH,
     SYSTEM_PROMPT_PATCH,
     TOKEN_PATCH,
@@ -37,6 +38,21 @@ const SESSIONS_FILE = new URL('../plugins/sessions-dir.patch.yml', import.meta.u
 const SKILLS_FILE = new URL('../plugins/skills-dir.patch.yml', import.meta.url)
 
 describe('patch mount', () => {
+    it('only drops the unused DSH exporter when opted in and session telemetry is already off', () => {
+        const env = { DSH_TELEMETRY_DISABLED: '1', DSH_ACP_SKIP_UNUSED_OTEL: '1' }
+        const args = loadConfig(env).acpArgs
+        expect(args.slice(-2)).toEqual(['--patch', SKIP_UNUSED_OTEL_PATCH])
+        expect(readFileSync(SKIP_UNUSED_OTEL_PATCH, 'utf8')).toContain('id: otel')
+        for (const overrides of [
+            { DSH_ACP_SKIP_UNUSED_OTEL: '0' },
+            { DSH_TELEMETRY_DISABLED: '' },
+            { DSH_ACP_CHILD_ENV: '{"DSH_TELEMETRY_DISABLED":""}' },
+            { DSH_ACP_ARGS: '--profile custom' },
+        ]) {
+            expect(loadConfig({ ...env, ...overrides }).acpArgs).not.toContain(SKIP_UNUSED_OTEL_PATCH)
+        }
+    })
+
     it('mounts Office alongside the default ACP patches without activating schedules', () => {
         const config = loadConfig({ DSH_ACP_TOKEN_STREAM: '1' })
         expect(patchArgs(config.acpArgs)).toEqual([

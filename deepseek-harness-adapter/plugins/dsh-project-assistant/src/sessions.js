@@ -261,24 +261,30 @@ export class ProjectSessions {
         this.#applyTurnContext(binding, { context: recordOf(context) })
         const text = await this.#turnPrompt(prompt, binding)
         const agent = entry.agent
+        const restore = this.#turnModel(agent, binding, true)
         const fromSeq = agent.session?.seq
         let expired = false
         try {
           agent.followup?.(userMessage(text))
         } catch (error) {
+          restore?.()
           const message = error?.message ?? String(error)
           this.#lastError = message
           this.#log(`会话 ${binding.key} 启动失败：${message}`)
           return { ok: false, error: message, role, sessionKey, sessionId: key }
         }
         const idle = (async () => {
-          await (agent.whenIdle ? agent.whenIdle() : Promise.resolve())
-          if (!expired && await skippedReply(agent, binding, fromSeq) && !expired) {
-            agent.followup(userMessage(
-              '刚才的普通文本没有发到原话题。请直接调用 reply，sourceEventId 使用 ' +
-              binding.sourceEventId + '，message 填核对后的完整正文。成功后才用 worker_report 报 ready。',
-            ))
-            await agent.whenIdle()
+          try {
+            await (agent.whenIdle ? agent.whenIdle() : Promise.resolve())
+            if (!expired && await skippedReply(agent, binding, fromSeq) && !expired) {
+              agent.followup(userMessage(
+                '刚才的普通文本没有发到原话题。请直接调用 reply，sourceEventId 使用 ' +
+                binding.sourceEventId + '，message 填核对后的完整正文。成功后才用 worker_report 报 ready。',
+              ))
+              await agent.whenIdle()
+            }
+          } finally {
+            restore?.()
           }
         })()
         const busy = idle.then(() => {}, (error) => {
@@ -373,6 +379,27 @@ export class ProjectSessions {
     })
   }
 
+  #turnModel(agent, binding, allowQuick = false) {
+    // DSH persists model selection. Never leave an interrupted turn's
+    // provider selected for a subsequent question on the same ticket.
+    if (binding.role !== 'worker' || typeof agent.model?.select !== 'function') return
+    const selected = agent.model.current?.()
+    if (!selected) return
+    if (selected.provider === 'agentarts-quick' || selected.provider === 'agentarts-draft') {
+      agent.model.select({ provider: 'agentarts-model', model: selected.model })
+      return
+    }
+    const source = binding.sourceEventId
+    let configured
+    if (binding.personalDraft) configured = process.env.DSH_QUICK_DRAFT_MODEL
+    else if (source && binding.quickReportSource === source) configured = process.env.DSH_QUICK_REPORT_MODEL
+    else if (source && binding.quickBriefSource === source) configured = process.env.DSH_QUICK_BRIEF_MODEL
+    if (!allowQuick || !selected.model || selected.model !== configured ||
+        selected.provider !== 'agentarts-model' || selected.reasoningEffort !== undefined) return
+    agent.model.select({ provider: 'agentarts-quick', model: selected.model })
+    return () => agent.model.select(selected)
+  }
+
   async #turnPrompt(prompt, binding, signal) {
     const text = dispatchPrompt(prompt, binding)
     if (!this.#preview || binding.role !== 'worker') return text
@@ -437,6 +464,7 @@ export class ProjectSessions {
         Number(timeoutMs) || this.#config.turnTimeoutMs,
       )
       const run = (async () => {
+        this.#turnModel(agent, binding)
         agent.followup?.(userMessage(text))
         await (agent.whenIdle ? agent.whenIdle() : Promise.resolve())
         const summary = await this.#turnSummary(agent, fromSeq)
